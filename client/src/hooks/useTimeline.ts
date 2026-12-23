@@ -127,7 +127,7 @@ export function useTimeline(
   client: MatrixClient | null,
   room: Room | null,
   partnerUserId: string | null,
-  options: { isSavedRoom?: boolean } = {},
+  options: { isSavedRoom?: boolean; isMuted?: boolean } = {},
 ): UseTimelineResult {
   const [messages, setMessages] = useState<TimelineMessage[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
@@ -198,7 +198,12 @@ export function useTimeline(
         if (!msg.isOwn && !msg.isDeleted) {
           if (!seenIncomingIdsRef.current.has(msg.id)) {
             seenIncomingIdsRef.current.add(msg.id);
-            if (isRoomInitialized && allowSound && !options.isSavedRoom) {
+            if (
+              isRoomInitialized &&
+              allowSound &&
+              !options.isSavedRoom &&
+              !options.isMuted
+            ) {
               hasNewIncoming = true;
             }
           }
@@ -223,7 +228,7 @@ export function useTimeline(
         : countUnreadIncoming(nextMessages, myUserId, room);
       setUnreadCount(unread);
     },
-    [client, room, partnerUserId, options.isSavedRoom],
+    [client, room, partnerUserId, options.isSavedRoom, options.isMuted],
   );
 
   // Reset per-room refs when switching rooms

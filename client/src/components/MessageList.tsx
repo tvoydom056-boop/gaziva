@@ -22,6 +22,7 @@ interface MessageListProps {
   roomId?: string;
   messages: TimelineMessage[];
   isGroupChat?: boolean;
+  senderAvatarsById?: Record<string, string | null>;
   hasMoreHistory: boolean;
   isLoadingHistory: boolean;
   isPartnerTyping: boolean;
@@ -54,6 +55,7 @@ export function MessageList({
   roomId = '',
   messages,
   isGroupChat = false,
+  senderAvatarsById = {},
   hasMoreHistory,
   isLoadingHistory,
   isPartnerTyping,
@@ -193,6 +195,13 @@ export function MessageList({
       el.scrollTop = el.scrollHeight;
       prevLastMessageIdRef.current = lastId;
       onBottomStateChange?.(true);
+      requestAnimationFrame(() => {
+        if (containerRef.current) {
+          containerRef.current.scrollTop = containerRef.current.scrollHeight;
+          isAtBottomRef.current = true;
+          setShowFab(false);
+        }
+      });
       return;
     }
 
@@ -270,29 +279,22 @@ export function MessageList({
         )}
 
         {messages.length === 0 ? (
-          <div className="h-full min-h-[240px] flex flex-col items-center justify-center px-6 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-surface border border-border-subtle flex items-center justify-center mb-3 text-accent-text">
-              <svg
-                className="w-6 h-6"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="4" y="11" width="16" height="10" rx="2" />
-                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-              </svg>
+          <div
+            className="h-full min-h-[260px] flex flex-col items-center justify-center px-6 text-center"
+            data-testid="empty-chat-welcome"
+          >
+            <div className="w-full max-w-[320px] p-5 rounded-2xl bg-surface/90 border border-border-subtle shadow-[0_8px_32px_rgba(0,0,0,0.35)] flex flex-col items-center">
+              <div className="w-12 h-12 rounded-2xl bg-accent-soft border border-accent-solid/40 flex items-center justify-center mb-3 text-[22px]">
+                <span aria-hidden="true">🔒</span>
+              </div>
+              <p className="text-[15px] leading-[21px] font-semibold text-text-primary">
+                Напишите первое сообщение — всё защищено E2EE
+              </p>
+              <p className="mt-1.5 text-[13px] leading-[18px] text-text-secondary">
+                Сообщения, фото, файлы и голосовые шифруются на устройстве до
+                отправки на сервер.
+              </p>
             </div>
-            <p className="text-[15px] leading-[21px] font-medium text-text-primary">
-              Чат защищён сквозным шифрованием
-            </p>
-            <p className="mt-1 text-[13px] leading-[18px] text-text-secondary max-w-[280px]">
-              Сообщения, фото и голосовые видны только участникам чата. Напишите
-              первое сообщение ниже.
-            </p>
           </div>
         ) : (
           groups.map((group) => (
@@ -313,6 +315,7 @@ export function MessageList({
                     isFirstInSeries={isFirstInSeries}
                     isLastInSeries={isLastInSeries}
                     isGroupChat={isGroupChat}
+                    senderAvatarMxc={senderAvatarsById[msg.senderId] ?? null}
                     searchQuery={searchQuery}
                     isHighlighted={highlightedId === msg.id}
                     isActiveSearchMatch={activeSearchMessageId === msg.id}

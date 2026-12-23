@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import type { MediaAttachmentMeta } from '../lib/timelineAggregator';
-import { downloadAndDecryptBlobUrl } from '../matrix/media';
+import {
+  downloadAndDecryptCachedBlobUrl,
+  getCachedDecryptedMediaUrl,
+} from '../matrix/media';
 import type { LightboxImageData } from './Lightbox';
 
 interface EncryptedImageProps {
@@ -17,10 +20,13 @@ export function EncryptedImage({
   caption,
   onOpenLightbox,
 }: EncryptedImageProps) {
-  const [imageUrl, setImageUrl] = useState<string | null>(
-    media.previewUrl ?? null,
-  );
-  const [loading, setLoading] = useState(!media.previewUrl);
+  const initialUrl =
+    media.previewUrl ??
+    (media.file ? getCachedDecryptedMediaUrl(media.file) : undefined) ??
+    null;
+
+  const [imageUrl, setImageUrl] = useState<string | null>(initialUrl);
+  const [loading, setLoading] = useState(!initialUrl);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -36,19 +42,23 @@ export function EncryptedImage({
       return;
     }
 
+    const cached = getCachedDecryptedMediaUrl(media.file);
+    if (cached) {
+      setImageUrl(cached);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
     let cancelled = false;
-    let revokeFn: (() => void) | null = null;
     setLoading(true);
     setError(null);
 
-    void downloadAndDecryptBlobUrl(client, media.file, media.mimeType)
-      .then((handle) => {
-        if (cancelled) {
-          handle.revoke();
-          return;
-        }
-        revokeFn = handle.revoke;
-        setImageUrl(handle.url);
+    // URL lifecycle is managed by MediaLruCache — do NOT revoke on unmount!
+    void downloadAndDecryptCachedBlobUrl(client, media.file, media.mimeType)
+      .then((url) => {
+        if (cancelled) return;
+        setImageUrl(url);
         setLoading(false);
       })
       .catch((err) => {
@@ -61,7 +71,6 @@ export function EncryptedImage({
 
     return () => {
       cancelled = true;
-      revokeFn?.();
     };
   }, [client, media.file, media.mimeType, media.previewUrl]);
 

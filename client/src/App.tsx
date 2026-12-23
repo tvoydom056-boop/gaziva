@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ClientEvent,
   HttpApiEvent,
@@ -9,10 +17,20 @@ import type { GeneratedSecretStorageKey } from 'matrix-js-sdk/lib/crypto-api';
 import { AppShell } from './components/AppShell';
 import { ChatList } from './components/ChatList';
 import { LogoMark } from './components/LogoMark';
-import { NewChatModal } from './components/NewChatModal';
+import { NavigationDrawer } from './components/NavigationDrawer';
+import { config } from './config';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { useRooms } from './hooks/useRooms';
+import {
+  isRoomMuted,
+  loadChatPrefs,
+  saveChatPrefs,
+  toggleMutedRoom,
+  togglePinnedRoom,
+  type ChatPrefs,
+} from './lib/chatPrefs';
+import { parseChatParam, parseInviteParam } from './lib/inviteLinks';
 import { startMatrixClient } from './matrix/client';
 import {
   clearCryptoMemoryCache,
@@ -22,7 +40,7 @@ import {
   restoreWithRecoveryKey,
   type CryptoSetupMode,
 } from './matrix/crypto';
-import { revokeAllCachedMxcUrls } from './matrix/media';
+import { revokeAllCachedMediaUrls } from './matrix/media';
 import { disablePush } from './matrix/push';
 import { getServerNameForClient } from './matrix/rooms';
 import {
@@ -33,18 +51,33 @@ import {
 } from './matrix/session';
 import { acquireTabLock, type TabLockHandle } from './matrix/tabLock';
 import { ChatPage } from './pages/Chat';
+import {
+  InviteRegisterPage,
+  type InviteRegisteredPayload,
+} from './pages/InviteRegister';
 import { LoginPage } from './pages/Login';
 import { OtherTabPage } from './pages/OtherTab';
-import { SettingsPage } from './pages/Settings';
 import { SetupPage } from './pages/Setup';
+
+const LazySettingsPage = lazy(() => import('./pages/Settings'));
+const LazyNewChatModal = lazy(() => import('./components/NewChatModal'));
+const LazyInviteModal = lazy(() => import('./components/InviteModal'));
 
 type AppScreen =
   | 'checking-lock'
   | 'other-tab'
+  | 'invite-register'
   | 'login'
   | 'booting'
   | 'setup'
   | 'workspace';
+
+function clearUrlSearchParams(): void {
+  if (typeof window === 'undefined') return;
+  if (window.location.search) {
+    window.history.replaceState({}, '', window.location.pathname);
+  }
+}
 
 function waitForInitialSync(
   client: MatrixClient,
@@ -102,11 +135,24 @@ function EmptyChatState({ onOpenNewChat }: { onOpenNewChat: () => void }) {
   );
 }
 
+function LazyPanelFallback() {
+  return (
+    <div className="flex-1 min-w-0 h-full bg-canvas flex items-center justify-center">
+      <span className="text-[13px] text-text-secondary">Загрузка…</span>
+    </div>
+  );
+}
+
 export function App() {
   const pwaUpdate = usePwaUpdate();
   const pwaInstall = usePwaInstall();
 
   const [screen, setScreen] = useState<AppScreen>('checking-lock');
+  const [inviteCode, setInviteCode] = useState<string | null>(() =>
+    typeof window !== 'undefined'
+      ? parseInviteParam(window.location.search)
+      : null,
+  );
   const [loginError, setLoginError] = useState<string | null>(null);
   const [bootMessage, setBootMessage] = useState(
     'Запуск защищённого хранилища…',
@@ -118,7 +164,13 @@ export function App() {
   // Workspace navigation state
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newChatInitialTab, setNewChatInitialTab] = useState<
+    'direct' | 'group'
+  >('direct');
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [chatPrefs, setChatPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
   const [myDisplayName, setMyDisplayName] = useState('');
   const [myAvatarMxc, setMyAvatarMxc] = useState<string | null>(null);
 
@@ -126,6 +178,14 @@ export function App() {
   const clientRef = useRef<MatrixClient | null>(null);
   // Kept strictly in memory for first-device cross-signing UIA, cleared right after setup/logout.
   const inMemoryPasswordRef = useRef<string | null>(null);
+  // Pending DM target from ?chat=<login> or inviter_id after invite registration.
+  const pendingChatTargetRef = useRef<string | null>(
+    typeof window !== 'undefined'
+      ? (parseChatParam(window.location.search, config.serverName)?.username ??
+          null)
+      : null,
+  );
+  const pendingDisplayNameRef = useRef<string | null>(null);
 
   const roomsState = useRooms(screen === 'workspace' ? client : null);
 
@@ -147,12 +207,16 @@ export function App() {
     const active = clientRef.current;
     clientRef.current = null;
     inMemoryPasswordRef.current = null;
+    pendingChatTargetRef.current = null;
+    pendingDisplayNameRef.current = null;
     clearCryptoMemoryCache();
-    revokeAllCachedMxcUrls();
+    revokeAllCachedMediaUrls();
     setClient(null);
     setActiveRoomId(null);
     setSettingsOpen(false);
+    setDrawerOpen(false);
     setNewChatOpen(false);
+    setInviteModalOpen(false);
 
     await performFullLogout(active, async () => {
       if (active) {
@@ -182,6 +246,25 @@ export function App() {
 
         setBootMessage('Синхронизация переписки…');
         await waitForInitialSync(startedClient);
+
+        // Apply display name chosen during invite registration if needed
+        const pendingName = pendingDisplayNameRef.current;
+        if (pendingName) {
+          pendingDisplayNameRef.current = null;
+          await startedClient.setDisplayName(pendingName).catch(() => {});
+        }
+
+        // Re-validate ?chat=<login> strictly against the authenticated client's serverName
+        if (typeof window !== 'undefined' && !pendingChatTargetRef.current) {
+          const parsedChat = parseChatParam(
+            window.location.search,
+            getServerNameForClient(startedClient),
+          );
+          if (parsedChat) {
+            pendingChatTargetRef.current = parsedChat.username;
+          }
+        }
+
         void loadMyProfile(startedClient);
 
         const mode = await detectCryptoSetupMode(startedClient);
@@ -223,10 +306,26 @@ export function App() {
       tabLockRef.current = handle;
       const stored = loadStoredSession();
       if (!stored) {
-        setScreen('login');
+        const urlInvite =
+          typeof window !== 'undefined'
+            ? parseInviteParam(window.location.search)
+            : null;
+        if (urlInvite) {
+          setInviteCode(urlInvite);
+          setScreen('invite-register');
+        } else {
+          setScreen('login');
+        }
         return;
       }
 
+      // Already logged in: strip stale ?invite=... if present
+      if (
+        typeof window !== 'undefined' &&
+        parseInviteParam(window.location.search)
+      ) {
+        clearUrlSearchParams();
+      }
       await bootSession(stored);
     };
 
@@ -242,6 +341,43 @@ export function App() {
       }
     };
   }, [lockAttempt, bootSession]);
+
+  // Auto-open pending DM from ?chat=<login> or inviter_id once workspace is ready
+  useEffect(() => {
+    if (screen !== 'workspace' || !client) return;
+    const target = pendingChatTargetRef.current;
+    if (!target) return;
+
+    pendingChatTargetRef.current = null;
+    clearUrlSearchParams();
+
+    const myUserId = client.getUserId();
+    const serverName = getServerNameForClient(client);
+    const normalizedTarget = target.startsWith('@')
+      ? target
+      : `@${target}:${serverName}`;
+
+    if (normalizedTarget === myUserId) {
+      if (roomsState.savedRoom) {
+        setActiveRoomId(roomsState.savedRoom.roomId);
+      }
+      return;
+    }
+
+    if (!normalizedTarget.endsWith(`:${serverName}`)) {
+      return;
+    }
+
+    void roomsState
+      .startDirectChat(normalizedTarget)
+      .then((rid) => {
+        setSettingsOpen(false);
+        setActiveRoomId(rid);
+      })
+      .catch(() => {
+        // Ignore invalid/non-existent user targets silently
+      });
+  }, [screen, client, roomsState]);
 
   // On desktop, auto-select the first available chat if none is selected yet
   useEffect(() => {
@@ -259,11 +395,92 @@ export function App() {
     roomsState.savedRoom,
   ]);
 
+  const handleTogglePin = useCallback((roomId: string) => {
+    setChatPrefs((prev) => {
+      const next = togglePinnedRoom(prev, roomId);
+      saveChatPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleMute = useCallback((roomId: string) => {
+    setChatPrefs((prev) => {
+      const next = toggleMutedRoom(prev, roomId);
+      saveChatPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleSelectRoom = useCallback((rid: string) => {
+    setSettingsOpen(false);
+    setActiveRoomId(rid);
+  }, []);
+
+  const handleOpenNewDirectChat = useCallback(() => {
+    setNewChatInitialTab('direct');
+    setNewChatOpen(true);
+  }, []);
+
+  const handleOpenDrawer = useCallback(() => {
+    setDrawerOpen(true);
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+  }, []);
+
+  const handleAcceptInvite = useCallback(
+    async (rid: string) => {
+      const joined = await roomsState.acceptInvite(rid);
+      if (joined) {
+        setSettingsOpen(false);
+        setActiveRoomId(joined.roomId);
+      }
+    },
+    [roomsState],
+  );
+
+  const handleDeclineInvite = useCallback(
+    async (rid: string) => {
+      await roomsState.declineInvite(rid);
+    },
+    [roomsState],
+  );
+
+  const handleBackToChatList = useCallback(() => {
+    setActiveRoomId(null);
+  }, []);
+
+  const handleToggleActiveRoomMute = useCallback(() => {
+    if (!activeRoomId) return;
+    handleToggleMute(activeRoomId);
+  }, [activeRoomId, handleToggleMute]);
+
   const handleLogin = useCallback(
     async (username: string, password: string) => {
       setLoginError(null);
       const session = await loginWithMatrixPassword(username, password);
       inMemoryPasswordRef.current = password;
+      await bootSession(session);
+    },
+    [bootSession],
+  );
+
+  const handleInviteRegistered = useCallback(
+    async (payload: InviteRegisteredPayload) => {
+      setLoginError(null);
+      // Password is NEVER persisted in Storage — kept only in memory for first-device setup UIA
+      const session = await loginWithMatrixPassword(
+        payload.username,
+        payload.password,
+      );
+      inMemoryPasswordRef.current = payload.password;
+      pendingDisplayNameRef.current = payload.displayName;
+      if (payload.inviterId) {
+        pendingChatTargetRef.current = payload.inviterId;
+      }
+      setInviteCode(null);
+      clearUrlSearchParams();
       await bootSession(session);
     },
     [bootSession],
@@ -347,6 +564,20 @@ export function App() {
     );
   }
 
+  if (screen === 'invite-register' && inviteCode) {
+    return (
+      <InviteRegisterPage
+        inviteCode={inviteCode}
+        onRegistered={handleInviteRegistered}
+        onGoToLogin={() => {
+          setInviteCode(null);
+          clearUrlSearchParams();
+          setScreen('login');
+        }}
+      />
+    );
+  }
+
   if (screen === 'login' || !client) {
     return <LoginPage onLogin={handleLogin} initialError={loginError} />;
   }
@@ -371,7 +602,7 @@ export function App() {
 
   return (
     <AppShell variant="workspace">
-      {/* Left column: ChatList (always visible on md+, hidden on mobile when viewing chat/settings) */}
+      {/* Left column: ChatList */}
       <div
         className={`${
           showRightPaneOnMobile ? 'hidden md:flex' : 'flex'
@@ -386,77 +617,114 @@ export function App() {
           chats={roomsState.chats}
           invites={roomsState.invites}
           activeRoomId={settingsOpen ? null : activeRoomId}
+          chatPrefs={chatPrefs}
           canInstallPwa={pwaInstall.canInstall}
           onInstallPwa={() => void pwaInstall.promptInstall()}
-          onSelectRoom={(rid) => {
-            setSettingsOpen(false);
-            setActiveRoomId(rid);
-          }}
-          onAcceptInvite={async (rid) => {
-            const joined = await roomsState.acceptInvite(rid);
-            if (joined) {
-              setSettingsOpen(false);
-              setActiveRoomId(joined.roomId);
-            }
-          }}
-          onDeclineInvite={async (rid) => {
-            await roomsState.declineInvite(rid);
-          }}
-          onOpenNewChat={() => setNewChatOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onSelectRoom={handleSelectRoom}
+          onAcceptInvite={handleAcceptInvite}
+          onDeclineInvite={handleDeclineInvite}
+          onOpenNewChat={handleOpenNewDirectChat}
+          onOpenDrawer={handleOpenDrawer}
+          onTogglePin={handleTogglePin}
+          onToggleMute={handleToggleMute}
+          onOpenSettings={handleOpenSettings}
         />
       </div>
 
-      {/* Right column: Settings OR active Chat OR EmptyChatState */}
+      {/* Right column: Settings OR active Chat (+ ChatInfoDrawer) OR EmptyChatState */}
       <div
         className={`${
           showRightPaneOnMobile ? 'flex' : 'hidden md:flex'
         } flex-1 min-w-0 h-full overflow-hidden`}
       >
         {settingsOpen ? (
-          <SettingsPage
-            client={client}
-            embedded
-            canInstallPwa={pwaInstall.canInstall}
-            isStandalonePwa={pwaInstall.isStandalone}
-            onInstallPwa={async () => {
-              await pwaInstall.promptInstall();
-            }}
-            onProfileUpdated={() => void loadMyProfile(client)}
-            onBack={() => setSettingsOpen(false)}
-            onLogout={() => teardownToLogin(null)}
-          />
+          <Suspense fallback={<LazyPanelFallback />}>
+            <LazySettingsPage
+              client={client}
+              embedded
+              canInstallPwa={pwaInstall.canInstall}
+              isStandalonePwa={pwaInstall.isStandalone}
+              onInstallPwa={async () => {
+                await pwaInstall.promptInstall();
+              }}
+              onProfileUpdated={() => void loadMyProfile(client)}
+              onOpenInviteModal={() => setInviteModalOpen(true)}
+              onBack={() => setSettingsOpen(false)}
+              onLogout={() => teardownToLogin(null)}
+            />
+          </Suspense>
         ) : activeRoom ? (
           <ChatPage
             client={client}
             room={activeRoom}
             chatMeta={activeChatMeta}
             partnerUserId={activeChatMeta?.partnerUserId ?? null}
+            isMuted={isRoomMuted(chatPrefs, activeRoom.roomId)}
             updateAvailable={pwaUpdate.needRefresh}
             onApplyUpdate={pwaUpdate.updateNow}
             onDismissUpdate={pwaUpdate.dismiss}
-            onBack={() => setActiveRoomId(null)}
+            onToggleMute={handleToggleActiveRoomMute}
+            onMemberInvited={roomsState.refresh}
+            onBack={handleBackToChatList}
           />
         ) : (
-          <EmptyChatState onOpenNewChat={() => setNewChatOpen(true)} />
+          <EmptyChatState onOpenNewChat={handleOpenNewDirectChat} />
         )}
       </div>
 
-      <NewChatModal
-        open={newChatOpen}
-        serverName={getServerNameForClient(client)}
-        onClose={() => setNewChatOpen(false)}
-        onCreateDirect={async (username) => {
-          const rid = await roomsState.startDirectChat(username);
-          setSettingsOpen(false);
-          setActiveRoomId(rid);
+      <NavigationDrawer
+        open={drawerOpen}
+        client={client}
+        myUserId={client.getUserId() ?? ''}
+        myDisplayName={myDisplayName || 'Gaziva'}
+        myAvatarMxc={myAvatarMxc}
+        onClose={() => setDrawerOpen(false)}
+        onOpenSaved={() => {
+          if (roomsState.savedRoom) {
+            setSettingsOpen(false);
+            setActiveRoomId(roomsState.savedRoom.roomId);
+          }
         }}
-        onCreateGroup={async (name, usernames) => {
-          const rid = await roomsState.startGroupChat(name, usernames);
-          setSettingsOpen(false);
-          setActiveRoomId(rid);
+        onOpenNewGroup={() => {
+          setNewChatInitialTab('group');
+          setNewChatOpen(true);
         }}
+        onOpenInviteFriend={() => setInviteModalOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
+
+      <Suspense fallback={null}>
+        {newChatOpen && (
+          <LazyNewChatModal
+            open={newChatOpen}
+            client={client}
+            serverName={getServerNameForClient(client)}
+            initialTab={newChatInitialTab}
+            onClose={() => setNewChatOpen(false)}
+            onCreateDirect={async (username) => {
+              const rid = await roomsState.startDirectChat(username);
+              setSettingsOpen(false);
+              setActiveRoomId(rid);
+            }}
+            onCreateGroup={async (name, usernames) => {
+              const rid = await roomsState.startGroupChat(name, usernames);
+              setSettingsOpen(false);
+              setActiveRoomId(rid);
+            }}
+            onOpenInviteModal={() => setInviteModalOpen(true)}
+          />
+        )}
+      </Suspense>
+
+      <Suspense fallback={null}>
+        {inviteModalOpen && (
+          <LazyInviteModal
+            open={inviteModalOpen}
+            client={client}
+            onClose={() => setInviteModalOpen(false)}
+          />
+        )}
+      </Suspense>
     </AppShell>
   );
 }

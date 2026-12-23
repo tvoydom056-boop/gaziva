@@ -9,6 +9,10 @@ import {
   type Room,
 } from 'matrix-js-sdk';
 import { config } from '../config';
+import {
+  computeMessageStatus,
+  type OutgoingMessageStatus,
+} from '../lib/messageStatus';
 
 export const SAVED_MESSAGES_EVENT_TYPE = 'ru.gaziva.saved_messages' as const;
 export const SAVED_MESSAGES_ROOM_NAME = 'Избранное';
@@ -27,6 +31,8 @@ export interface ChatListItem {
   isOnline: boolean;
   isTyping: boolean;
   isEncrypted: boolean;
+  lastMessageOwn?: boolean;
+  lastMessageStatus?: OutgoingMessageStatus | null;
 }
 
 export interface InviteListItem {
@@ -533,6 +539,31 @@ export function listRoomsAndInvites(
         : 0) ??
       0;
 
+    const lastMessageOwn = Boolean(
+      latestEvent && latestEvent.getSender() === myUserId,
+    );
+    let lastMessageStatus: OutgoingMessageStatus | null = null;
+    if (latestEvent && lastMessageOwn && !isSaved) {
+      const evId = latestEvent.getId();
+      let isReadByOthers = false;
+      if (evId && !evId.startsWith('~')) {
+        if (partnerUserId) {
+          isReadByOthers = room.hasUserReadEvent(partnerUserId, evId);
+        } else {
+          isReadByOthers = room
+            .getJoinedMembers()
+            .some(
+              (m) => m.userId !== myUserId && room.hasUserReadEvent(m.userId, evId),
+            );
+        }
+      }
+      lastMessageStatus = computeMessageStatus({
+        isOwn: true,
+        sdkStatus: latestEvent.status,
+        isReadByPartner: isReadByOthers,
+      });
+    }
+
     let avatarMxc =
       typeof room.getMxcAvatarUrl === 'function' ? room.getMxcAvatarUrl() : null;
     if (!avatarMxc && partnerUserId) {
@@ -582,6 +613,8 @@ export function listRoomsAndInvites(
       isOnline,
       isTyping,
       isEncrypted,
+      lastMessageOwn,
+      lastMessageStatus,
     };
 
     if (isSaved) {

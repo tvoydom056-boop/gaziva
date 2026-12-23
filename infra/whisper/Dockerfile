@@ -6,8 +6,8 @@ RUN apt-get update \
 
 RUN groupadd --gid 1000 app \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/app --shell /usr/sbin/nologin app \
-    && mkdir -p /home/app/.cache /app \
-    && chown -R app:app /home/app /app
+    && mkdir -p /home/app/.cache /app /data \
+    && chown -R app:app /home/app /app /data
 
 WORKDIR /app
 

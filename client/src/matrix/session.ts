@@ -1,5 +1,6 @@
 import { createClient, MatrixError, type MatrixClient } from 'matrix-js-sdk';
 import { config } from '../config';
+import { revokeAllCachedMediaUrls } from './media';
 
 export interface StoredSession {
   userId: string;
@@ -202,6 +203,7 @@ export async function performFullLogout(
     }
   }
 
+  revokeAllCachedMediaUrls();
   clearStoredSession();
   clearAllDrafts();
   await purgeIndexedDbStores();

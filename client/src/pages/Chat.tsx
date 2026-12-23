@@ -1,9 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { KnownMembership, type MatrixClient, type Room } from 'matrix-js-sdk';
 import { ChatHeader, type GroupMemberEntry } from '../components/ChatHeader';
 import { ConnectionBanner } from '../components/ConnectionBanner';
 import { IdentityWarning } from '../components/IdentityWarning';
-import { Lightbox, type LightboxImageData } from '../components/Lightbox';
+import type { LightboxImageData } from '../components/Lightbox';
 import { MessageInput } from '../components/MessageInput';
 import { MessageList } from '../components/MessageList';
 import { PwaUpdateBanner } from '../components/PwaUpdateBanner';
@@ -20,14 +27,20 @@ import {
 import { restoreWithRecoveryKey } from '../matrix/crypto';
 import type { ChatListItem } from '../matrix/rooms';
 
+const LazyLightbox = lazy(() => import('../components/Lightbox'));
+const LazyChatInfoDrawer = lazy(() => import('../components/ChatInfoDrawer'));
+
 interface ChatPageProps {
   client: MatrixClient;
   room: Room;
   chatMeta?: ChatListItem | null;
   partnerUserId: string | null;
+  isMuted?: boolean;
   updateAvailable: boolean;
   onApplyUpdate: () => void;
   onDismissUpdate: () => void;
+  onToggleMute?: () => void;
+  onMemberInvited?: () => void;
   onBack?: () => void;
   onOpenSettings?: () => void;
 }
@@ -37,9 +50,12 @@ export function ChatPage({
   room,
   chatMeta,
   partnerUserId,
+  isMuted = false,
   updateAvailable,
   onApplyUpdate,
   onDismissUpdate,
+  onToggleMute,
+  onMemberInvited,
   onBack,
   onOpenSettings,
 }: ChatPageProps) {
@@ -77,7 +93,10 @@ export function ChatPage({
     transcribeVoiceMessage,
     retryMessage,
     markAsRead,
-  } = useTimeline(client, room, partnerUserId, { isSavedRoom: isSaved });
+  } = useTimeline(client, room, partnerUserId, {
+    isSavedRoom: isSaved,
+    isMuted,
+  });
 
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [replyTo, setReplyTo] = useState<TimelineMessage | null>(null);
@@ -88,6 +107,7 @@ export function ChatPage({
     null,
   );
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
+  const [chatInfoOpen, setChatInfoOpen] = useState(false);
 
   // In-chat search state
   const [searchOpen, setSearchOpen] = useState(false);
@@ -103,6 +123,9 @@ export function ChatPage({
     setSearchIndex(0);
     setDroppedFile(null);
     setLightboxImage(null);
+    if (typeof window !== 'undefined' && window.innerWidth < 1200) {
+      setChatInfoOpen(false);
+    }
   }, [room.roomId]);
 
   const searchMatches = useMemo(
@@ -139,6 +162,15 @@ export function ChatPage({
       }));
   }, [isGroup, room]);
 
+  const senderAvatarsById = useMemo(() => {
+    if (!isGroup) return {};
+    const map: Record<string, string | null> = {};
+    for (const m of groupMembers) {
+      map[m.userId] = m.avatarMxc ?? null;
+    }
+    return map;
+  }, [isGroup, groupMembers]);
+
   const handleBottomStateChange = useCallback(
     (isAtBottom: boolean) => {
       markAsRead(isAtBottom);
@@ -157,6 +189,48 @@ export function ChatPage({
     }
   }, [messages]);
 
+  const handleReplyMessage = useCallback((msg: TimelineMessage) => {
+    setEditingMessage(null);
+    setReplyTo(msg);
+  }, []);
+
+  const handleEditMessage = useCallback((msg: TimelineMessage) => {
+    setReplyTo(null);
+    setEditingMessage(msg);
+  }, []);
+
+  const handleDeleteMessage = useCallback(
+    (msg: TimelineMessage) => {
+      void deleteMessage(msg.id);
+    },
+    [deleteMessage],
+  );
+
+  const handleToggleReaction = useCallback(
+    (eventId: string, emoji: string) => {
+      void toggleReaction(eventId, emoji);
+    },
+    [toggleReaction],
+  );
+
+  const handleRetryMessage = useCallback(
+    (msg: TimelineMessage) => {
+      void retryMessage(msg);
+    },
+    [retryMessage],
+  );
+
+  const handleRequestTranscribe = useCallback(
+    (msg: TimelineMessage) => {
+      void transcribeVoiceMessage(msg);
+    },
+    [transcribeVoiceMessage],
+  );
+
+  const handleOpenRecovery = useCallback(() => {
+    setRecoveryOpen(true);
+  }, []);
+
   const headerTitle = isSaved
     ? 'Избранное'
     : isGroup
@@ -173,117 +247,145 @@ export function ChatPage({
     !isSaved && !isGroup && partner.identity.needsApproval;
 
   return (
-    <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-canvas">
-      <ChatHeader
-        client={client}
-        roomId={room.roomId}
-        avatarId={chatMeta?.partnerUserId || room.roomId}
-        partnerName={headerTitle}
-        partnerAvatarMxc={chatMeta?.avatarMxc}
-        isSaved={isSaved}
-        isGroup={isGroup}
-        groupMembers={groupMembers}
-        isOnline={!isSaved && !isGroup && partner.isOnline}
-        statusText={headerStatus}
-        isEncrypted={chatMeta?.isEncrypted ?? true}
-        showBackButton={Boolean(onBack)}
-        onBack={onBack}
-        onOpenSettings={onOpenSettings}
-        searchOpen={searchOpen}
-        searchQuery={searchQuery}
-        searchMatchIndex={searchIndex}
-        searchMatchTotal={searchMatches.length}
-        onToggleSearch={() => {
-          setSearchOpen((prev) => {
-            if (prev) setSearchQuery('');
-            return !prev;
-          });
-        }}
-        onSearchQueryChange={setSearchQuery}
-        onSearchPrev={() => {
-          if (searchMatches.length === 0) return;
-          setSearchIndex(
-            (idx) => (idx - 1 + searchMatches.length) % searchMatches.length,
-          );
-        }}
-        onSearchNext={() => {
-          if (searchMatches.length === 0) return;
-          setSearchIndex((idx) => (idx + 1) % searchMatches.length);
-        }}
-        onCloseSearch={() => {
-          setSearchOpen(false);
-          setSearchQuery('');
-        }}
-      />
-
-      {updateAvailable && (
-        <PwaUpdateBanner onUpdate={onApplyUpdate} onDismiss={onDismissUpdate} />
-      )}
-      <ConnectionBanner status={connectionStatus} />
-      {needsIdentityApproval && (
-        <IdentityWarning
-          partnerName={partner.displayName}
-          onApprove={partner.approveIdentity}
+    <div className="flex-1 min-w-0 h-full flex overflow-hidden bg-canvas">
+      {/* Main chat column */}
+      <div className="flex-1 min-w-0 min-[1200px]:min-w-[480px] h-full flex flex-col overflow-hidden bg-canvas">
+        <ChatHeader
+          client={client}
+          roomId={room.roomId}
+          avatarId={chatMeta?.partnerUserId || room.roomId}
+          partnerName={headerTitle}
+          partnerAvatarMxc={chatMeta?.avatarMxc}
+          isSaved={isSaved}
+          isGroup={isGroup}
+          groupMembers={groupMembers}
+          isOnline={!isSaved && !isGroup && partner.isOnline}
+          statusText={headerStatus}
+          isEncrypted={chatMeta?.isEncrypted ?? true}
+          showBackButton={Boolean(onBack)}
+          onBack={onBack}
+          onOpenSettings={onOpenSettings}
+          onOpenChatInfo={() => setChatInfoOpen((v) => !v)}
+          chatInfoOpen={chatInfoOpen}
+          searchOpen={searchOpen}
+          searchQuery={searchQuery}
+          searchMatchIndex={searchIndex}
+          searchMatchTotal={searchMatches.length}
+          onToggleSearch={() => {
+            setSearchOpen((prev) => {
+              if (prev) setSearchQuery('');
+              return !prev;
+            });
+          }}
+          onSearchQueryChange={setSearchQuery}
+          onSearchPrev={() => {
+            if (searchMatches.length === 0) return;
+            setSearchIndex(
+              (idx) => (idx - 1 + searchMatches.length) % searchMatches.length,
+            );
+          }}
+          onSearchNext={() => {
+            if (searchMatches.length === 0) return;
+            setSearchIndex((idx) => (idx + 1) % searchMatches.length);
+          }}
+          onCloseSearch={() => {
+            setSearchOpen(false);
+            setSearchQuery('');
+          }}
         />
-      )}
 
-      <MessageList
-        client={client}
-        roomId={room.roomId}
-        messages={messages}
-        isGroupChat={isGroup}
-        hasMoreHistory={hasMoreHistory}
-        isLoadingHistory={isLoadingHistory}
-        isPartnerTyping={!isSaved && isPartnerTyping}
-        unreadCount={unreadCount}
-        searchQuery={searchOpen ? searchQuery : ''}
-        activeSearchMessageId={activeSearchMessageId}
-        transcribeStates={transcribeStates}
-        transcribeErrors={transcribeErrors}
-        onLoadOlder={loadOlder}
-        onRetryMessage={(msg) => void retryMessage(msg)}
-        onOpenRecovery={() => setRecoveryOpen(true)}
-        onReply={(msg) => {
-          setEditingMessage(null);
-          setReplyTo(msg);
-        }}
-        onEdit={(msg) => {
-          setReplyTo(null);
-          setEditingMessage(msg);
-        }}
-        onDelete={(msg) => void deleteMessage(msg.id)}
-        onToggleReaction={(eventId, emoji) =>
-          void toggleReaction(eventId, emoji)
-        }
-        onOpenLightbox={setLightboxImage}
-        onRequestTranscribe={(msg) => void transcribeVoiceMessage(msg)}
-        onDropFile={(file) => setDroppedFile(file)}
-        onBottomStateChange={handleBottomStateChange}
-      />
+        {updateAvailable && (
+          <PwaUpdateBanner
+            onUpdate={onApplyUpdate}
+            onDismiss={onDismissUpdate}
+          />
+        )}
+        <ConnectionBanner status={connectionStatus} />
+        {needsIdentityApproval && (
+          <IdentityWarning
+            partnerName={partner.displayName}
+            onApprove={partner.approveIdentity}
+          />
+        )}
 
-      {/* Input is blocked ONLY on IdentityWarning, NEVER on offline */}
-      <MessageInput
-        roomId={room.roomId}
-        disabled={needsIdentityApproval}
-        disabledReason="Подтвердите ключи выше"
-        isKeyboardOpen={isKeyboardOpen}
-        replyTo={replyTo}
-        editingMessage={editingMessage}
-        externalDroppedFile={droppedFile}
-        onConsumeDroppedFile={() => setDroppedFile(null)}
-        onCancelReplyOrEdit={() => {
-          setReplyTo(null);
-          setEditingMessage(null);
-        }}
-        onRequestEditLastOwn={handleRequestEditLastOwn}
-        onSend={sendMessage}
-        onEditSubmit={editMessage}
-        onSendImage={sendImage}
-        onSendFile={sendFile}
-        onSendVoice={sendVoice}
-        onTyping={notifyTyping}
-        onStopTyping={stopTyping}
-      />
+        <MessageList
+          client={client}
+          roomId={room.roomId}
+          messages={messages}
+          isGroupChat={isGroup}
+          senderAvatarsById={senderAvatarsById}
+          hasMoreHistory={hasMoreHistory}
+          isLoadingHistory={isLoadingHistory}
+          isPartnerTyping={!isSaved && isPartnerTyping}
+          unreadCount={unreadCount}
+          searchQuery={searchOpen ? searchQuery : ''}
+          activeSearchMessageId={activeSearchMessageId}
+          transcribeStates={transcribeStates}
+          transcribeErrors={transcribeErrors}
+          onLoadOlder={loadOlder}
+          onRetryMessage={handleRetryMessage}
+          onOpenRecovery={handleOpenRecovery}
+          onReply={handleReplyMessage}
+          onEdit={handleEditMessage}
+          onDelete={handleDeleteMessage}
+          onToggleReaction={handleToggleReaction}
+          onOpenLightbox={setLightboxImage}
+          onRequestTranscribe={handleRequestTranscribe}
+          onDropFile={setDroppedFile}
+          onBottomStateChange={handleBottomStateChange}
+        />
+
+        {/* Input is blocked ONLY on IdentityWarning, NEVER on offline */}
+        <MessageInput
+          roomId={room.roomId}
+          disabled={needsIdentityApproval}
+          disabledReason="Подтвердите ключи выше"
+          isKeyboardOpen={isKeyboardOpen}
+          replyTo={replyTo}
+          editingMessage={editingMessage}
+          externalDroppedFile={droppedFile}
+          onConsumeDroppedFile={() => setDroppedFile(null)}
+          onCancelReplyOrEdit={() => {
+            setReplyTo(null);
+            setEditingMessage(null);
+          }}
+          onRequestEditLastOwn={handleRequestEditLastOwn}
+          onSend={sendMessage}
+          onEditSubmit={editMessage}
+          onSendImage={sendImage}
+          onSendFile={sendFile}
+          onSendVoice={sendVoice}
+          onTyping={notifyTyping}
+          onStopTyping={stopTyping}
+        />
+      </div>
+
+      {/* 3rd column (>=1200px) / overlay (<1200px): lazy-loaded ChatInfoDrawer */}
+      <Suspense fallback={null}>
+        {chatInfoOpen && (
+          <LazyChatInfoDrawer
+            open={chatInfoOpen}
+            client={client}
+            roomId={room.roomId}
+            title={headerTitle}
+            avatarId={chatMeta?.partnerUserId || room.roomId}
+            avatarMxc={chatMeta?.avatarMxc}
+            isSaved={isSaved}
+            isGroup={isGroup}
+            partnerUserId={partnerUserId}
+            isOnline={!isSaved && !isGroup && partner.isOnline}
+            statusText={headerStatus}
+            isMuted={isMuted}
+            messages={messages}
+            groupMembers={groupMembers}
+            onClose={() => setChatInfoOpen(false)}
+            onOpenSearch={() => setSearchOpen(true)}
+            onToggleMute={() => onToggleMute?.()}
+            onOpenLightbox={setLightboxImage}
+            onMemberInvited={onMemberInvited}
+          />
+        )}
+      </Suspense>
 
       <RecoveryKeyDialog
         open={recoveryOpen}
@@ -291,7 +393,14 @@ export function ChatPage({
         onRestore={(key) => restoreWithRecoveryKey(client, key)}
       />
 
-      <Lightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+      <Suspense fallback={null}>
+        {lightboxImage && (
+          <LazyLightbox
+            image={lightboxImage}
+            onClose={() => setLightboxImage(null)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

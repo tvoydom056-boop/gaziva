@@ -58,6 +58,9 @@ services:
       - "127.0.0.1:8009:8009"
     environment:
       SYNAPSE_INTERNAL_URL: http://synapse:8008
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+      SYNAPSE_REGISTRATION_SHARED_SECRET: ${SYNAPSE_REGISTRATION_SHARED_SECRET:?SYNAPSE_REGISTRATION_SHARED_SECRET is required}
+      INVITES_DB_PATH: /data/invites.db
       WHISPER_MODEL: ${WHISPER_MODEL:-base}
       WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
       WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-2}
@@ -66,6 +69,7 @@ services:
       - /tmp:size=64m
     volumes:
       - ./data/whisper-cache:/home/app/.cache
+      - ./data/api:/data
     depends_on:
       - synapse
     networks:

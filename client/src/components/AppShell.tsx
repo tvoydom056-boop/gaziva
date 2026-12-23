@@ -19,7 +19,7 @@ export function AppShell({ children, variant = 'chat' }: AppShellProps) {
   if (variant === 'workspace') {
     return (
       <div className="w-full h-[var(--vvh,100dvh)] md:h-dvh bg-canvas md:bg-outer md:flex md:justify-center md:items-stretch overflow-hidden">
-        <div className="w-full h-full md:max-w-[1160px] bg-canvas md:border-x md:border-border-subtle flex overflow-hidden md:shadow-[0_0_56px_rgba(0,0,0,0.65)]">
+        <div className="w-full h-full md:max-[1199px]:max-w-[1160px] min-[1200px]:max-w-[1380px] bg-canvas md:border-x md:border-border-subtle flex overflow-hidden md:shadow-[0_0_56px_rgba(0,0,0,0.65)]">
           {children}
         </div>
       </div>

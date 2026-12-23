@@ -38,7 +38,17 @@ check_status() {
     actual="$(curl -sS -o /dev/null -w '%{http_code}' -X "${method}" "${url}")"
   fi
 
-  if [[ "${actual}" == "${expected}" ]]; then
+  local matched=0
+  local code
+  IFS='|' read -r -a expected_codes <<< "${expected}"
+  for code in "${expected_codes[@]}"; do
+    if [[ "${actual}" == "${code}" ]]; then
+      matched=1
+      break
+    fi
+  done
+
+  if [[ "${matched}" -eq 1 ]]; then
     echo "[PASS] ${label}: HTTP ${actual}"
   else
     echo "[FAIL] ${label}: получен HTTP ${actual}, ожидался ${expected}" >&2
@@ -74,6 +84,9 @@ check_status "Public register disabled" "POST" "${BASE_URL}/_matrix/client/v3/re
 check_status "Synapse admin blocked" "GET" "${BASE_URL}/_synapse/admin/v1/server_version" "404"
 check_status "Federation blocked" "GET" "${BASE_URL}/_matrix/federation/v1/version" "404"
 check_status "Whisper transcribe requires auth" "POST" "${BASE_URL}/api/transcribe" "401"
+check_status "Invites create requires auth" "POST" "${BASE_URL}/api/invites" "401" "{}"
+check_status "Invites list requires auth" "GET" "${BASE_URL}/api/invites" "401"
+check_status "Register with invalid invite rejected" "POST" "${BASE_URL}/api/register" "400|404" '{"invite_code":"invalid-smoke-code","username":"smoketestuser","password":"SmokePassword123"}'
 
 echo "=== 3. Проверка заголовков безопасности (CSP и Cache-Control) ==="
 INDEX_HEADERS="$(curl -sS -I "${BASE_URL}/index.html")"

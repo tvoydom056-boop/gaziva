@@ -32,6 +32,19 @@
 		}
 	}
 
+	# Invite-Only Registration API (инвайты и регистрация по приглашению)
+	handle /api/invites {
+		reverse_proxy whisper:8009
+	}
+
+	handle /api/invites/* {
+		reverse_proxy whisper:8009
+	}
+
+	handle /api/register {
+		reverse_proxy whisper:8009
+	}
+
 	# SPA-клиент Gaziva
 	handle {
 		root * /srv/client

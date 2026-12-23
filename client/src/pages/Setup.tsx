@@ -36,6 +36,7 @@ export function SetupPage({
     mode === 'first-device' && !initialGeneratedKey,
   );
   const [copied, setCopied] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
   const [confirmedSaved, setConfirmedSaved] = useState(false);
   const [last4Input, setLast4Input] = useState('');
   const [uiaPassword, setUiaPassword] = useState('');
@@ -98,6 +99,35 @@ export function SetupPage({
     }
   };
 
+  const handleDownloadTxt = () => {
+    if (!encodedKey) return;
+    const textContent = [
+      'Gaziva — Ключ восстановления шифрования (E2EE)',
+      '================================================',
+      '',
+      encodedKey,
+      '',
+      'Храните этот файл в надёжном месте (менеджер паролей, флешка или облако с паролем).',
+      'Без этого ключа вы не сможете прочитать историю переписки на новом устройстве.',
+    ].join('\n');
+
+    const blob = new Blob([textContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'gaziva-recovery-key.txt';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setDownloaded(true);
+      window.setTimeout(() => setDownloaded(false), 2500);
+    } finally {
+      // Immediately revoke temporary Object URL
+      URL.revokeObjectURL(url);
+    }
+  };
+
   const handleFirstDeviceSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!generatedKey || !onCompleteFirstDevice || !canFinishFirstDevice) return;
@@ -143,9 +173,10 @@ export function SetupPage({
           <h1 className="mt-3.5 text-[22px] leading-[28px] font-semibold tracking-[-0.015em] text-text-primary">
             Ключ восстановления
           </h1>
-          <p className="mt-1.5 text-[13px] leading-[18px] text-text-secondary">
-            Сохраните этот ключ в надёжном месте. Он — единственный способ прочитать
-            переписку при входе с нового устройства.
+          <p className="mt-1.5 text-[13px] leading-[19px] text-text-secondary">
+            Это ваш личный ключ от зашифрованной переписки. Сохраните его в
+            надёжном месте или скачайте текстовый файл — он понадобится, если вы
+            войдёте в Gaziva с нового телефона или браузера.
           </p>
         </div>
 
@@ -163,14 +194,24 @@ export function SetupPage({
                 >
                   {encodedKey}
                 </p>
-                <div className="mt-3 flex justify-end">
+                <div className="mt-3 grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => void handleCopy()}
                     disabled={!encodedKey}
-                    className="min-h-11 px-3.5 rounded-xl bg-surface-elevated border border-border-default text-[13px] font-medium text-accent-text hover:text-text-primary hover:bg-surface transition-colors cursor-pointer"
+                    data-testid="copy-recovery-key-button"
+                    className="min-h-11 px-3 rounded-xl bg-surface-elevated border border-border-default text-[13px] font-medium text-accent-text hover:text-text-primary hover:bg-surface transition-colors cursor-pointer"
                   >
                     {copied ? 'Скопировано ✓' : 'Скопировать ключ'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTxt}
+                    disabled={!encodedKey}
+                    data-testid="download-recovery-key-button"
+                    className="min-h-11 px-3 rounded-xl bg-accent-soft border border-accent-solid/45 text-[13px] font-semibold text-text-primary hover:bg-accent-solid transition-colors cursor-pointer"
+                  >
+                    {downloaded ? 'Файл сохранён ✓' : 'Скачать файл (.txt)'}
                   </button>
                 </div>
               </>

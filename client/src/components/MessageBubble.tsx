@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import type { TranscribeState } from '../hooks/useTimeline';
 import { getGroupSenderColor } from '../lib/avatars';
@@ -9,6 +9,7 @@ import {
   type TimelineMessage,
 } from '../lib/timelineAggregator';
 import { downloadAndDecryptBlobUrl } from '../matrix/media';
+import { Avatar } from './Avatar';
 import { EncryptedImage } from './EncryptedImage';
 import type { LightboxImageData } from './Lightbox';
 import { VoicePlayer } from './VoicePlayer';
@@ -19,6 +20,7 @@ interface MessageBubbleProps {
   isFirstInSeries: boolean;
   isLastInSeries: boolean;
   isGroupChat?: boolean;
+  senderAvatarMxc?: string | null;
   searchQuery?: string;
   isHighlighted?: boolean;
   isActiveSearchMatch?: boolean;
@@ -149,12 +151,13 @@ function HighlightedText({
   );
 }
 
-export function MessageBubble({
+export const MessageBubble = memo(function MessageBubble({
   client,
   message,
   isFirstInSeries,
   isLastInSeries,
   isGroupChat = false,
+  senderAvatarMxc = null,
   searchQuery = '',
   isHighlighted = false,
   isActiveSearchMatch = false,
@@ -337,6 +340,22 @@ export function MessageBubble({
       onTouchMove={handleTouchEnd}
     >
       <div className={`w-full flex items-end gap-1.5 ${rowJustify}`}>
+        {isGroupChat && !message.isOwn && (
+          isLastInSeries ? (
+            <div className="shrink-0 mb-0.5" data-testid="group-series-avatar">
+              <Avatar
+                id={message.senderId}
+                name={message.senderName || message.senderId}
+                client={client}
+                avatarMxc={senderAvatarMxc}
+                size="xs"
+              />
+            </div>
+          ) : (
+            <span className="w-7 shrink-0" aria-hidden="true" />
+          )
+        )}
+
         {isFailed && onRetry && (
           <button
             type="button"
@@ -383,6 +402,11 @@ export function MessageBubble({
         )}
 
         <div
+          onDoubleClick={() => {
+            if (onReply && !message.isDeleted && !message.isUndecryptable) {
+              onReply(message);
+            }
+          }}
           className={`${widthLimit} px-3.5 py-2.5 rounded-[18px] ${tailClass} ${bubbleSurface} animate-msg-in`}
           data-testid="message-bubble"
           data-own={message.isOwn ? 'true' : 'false'}
@@ -685,4 +709,4 @@ export function MessageBubble({
       )}
     </div>
   );
-}
+});

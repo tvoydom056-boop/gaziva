@@ -36,7 +36,7 @@ export function Lightbox({ image, onClose }: LightboxProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/92 backdrop-blur-md flex flex-col animate-pop-in"
+      className="fixed inset-0 z-70 bg-black/92 backdrop-blur-md flex flex-col animate-pop-in"
       role="dialog"
       aria-modal="true"
       aria-label="Просмотр изображения"
@@ -117,3 +117,5 @@ export function Lightbox({ image, onClose }: LightboxProps) {
     </div>
   );
 }
+
+export default Lightbox;

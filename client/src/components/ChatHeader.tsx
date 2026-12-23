@@ -23,6 +23,8 @@ interface ChatHeaderProps {
   showBackButton?: boolean;
   onBack?: () => void;
   onOpenSettings?: () => void;
+  onOpenChatInfo?: () => void;
+  chatInfoOpen?: boolean;
   // In-chat search
   searchOpen?: boolean;
   searchQuery?: string;
@@ -50,6 +52,8 @@ export function ChatHeader({
   showBackButton = false,
   onBack,
   onOpenSettings,
+  onOpenChatInfo,
+  chatInfoOpen = false,
   searchOpen = false,
   searchQuery = '',
   searchMatchIndex = 0,
@@ -88,49 +92,62 @@ export function ChatHeader({
             </button>
           )}
 
-          <Avatar
-            id={avatarId || roomId || partnerName}
-            name={partnerName}
-            client={client}
-            avatarMxc={partnerAvatarMxc}
-            size="md"
-            isSaved={isSaved}
-            isOnline={isOnline}
-            showPresence={!isGroup && !isSaved}
-            presenceRingClass="border-sidebar"
-          />
+          <button
+            type="button"
+            onClick={onOpenChatInfo}
+            disabled={!onOpenChatInfo}
+            aria-label={`Информация о чате ${partnerName}`}
+            data-testid="chat-header-profile-button"
+            className={`min-w-0 flex items-center gap-2.5 text-left rounded-xl py-1 pr-2 transition-colors ${
+              onOpenChatInfo
+                ? 'hover:bg-surface-elevated/70 cursor-pointer'
+                : 'cursor-default'
+            }`}
+          >
+            <Avatar
+              id={avatarId || roomId || partnerName}
+              name={partnerName}
+              client={client}
+              avatarMxc={partnerAvatarMxc}
+              size="md"
+              isSaved={isSaved}
+              isOnline={isOnline}
+              showPresence={!isGroup && !isSaved}
+              presenceRingClass="border-sidebar"
+            />
 
-          <div className="min-w-0 flex flex-col">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <h1 className="text-[16px] leading-[20px] font-semibold text-text-primary truncate">
-                {partnerName}
-              </h1>
-              {isEncrypted && (
-                <svg
-                  className="shrink-0 w-3.5 h-3.5 text-accent-text"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-label="Сквозное шифрование включено"
-                >
-                  <rect x="4" y="11" width="16" height="10" rx="2" />
-                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-                </svg>
-              )}
+            <div className="min-w-0 flex flex-col">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1 className="text-[16px] leading-[20px] font-semibold text-text-primary truncate">
+                  {partnerName}
+                </h1>
+                {isEncrypted && (
+                  <svg
+                    className="shrink-0 w-3.5 h-3.5 text-accent-text"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-label="Сквозное шифрование включено"
+                  >
+                    <rect x="4" y="11" width="16" height="10" rx="2" />
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                  </svg>
+                )}
+              </div>
+              <p
+                className={`text-[12px] leading-[16px] font-normal truncate ${
+                  isOnline && !isGroup && !isSaved
+                    ? 'text-online'
+                    : 'text-text-secondary'
+                }`}
+              >
+                {statusText}
+              </p>
             </div>
-            <p
-              className={`text-[12px] leading-[16px] font-normal truncate ${
-                isOnline && !isGroup && !isSaved
-                  ? 'text-online'
-                  : 'text-text-secondary'
-              }`}
-            >
-              {statusText}
-            </p>
-          </div>
+          </button>
         </div>
 
         <div className="shrink-0 flex items-center gap-0.5">
@@ -163,7 +180,36 @@ export function ChatHeader({
             </button>
           )}
 
-          {isGroup && (
+          {onOpenChatInfo && (
+            <button
+              type="button"
+              onClick={onOpenChatInfo}
+              aria-label="Открыть панель информации о чате"
+              aria-pressed={chatInfoOpen}
+              data-testid="toggle-chat-info-button"
+              className={`min-w-11 min-h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                chatInfoOpen
+                  ? 'bg-accent-soft text-accent-text'
+                  : 'text-text-secondary hover:text-text-primary hover:bg-surface-elevated'
+              }`}
+            >
+              <svg
+                className="w-5 h-5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="3" width="18" height="18" rx="3" />
+                <line x1="15" y1="3" x2="15" y2="21" />
+              </svg>
+            </button>
+          )}
+
+          {isGroup && !onOpenChatInfo && (
             <button
               type="button"
               onClick={() => setMembersOpen((prev) => !prev)}

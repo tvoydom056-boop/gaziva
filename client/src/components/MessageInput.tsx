@@ -16,6 +16,7 @@ import {
   type VoiceRecordingResult,
 } from '../lib/voiceRecorder';
 import { MAX_UPLOAD_BYTES } from '../matrix/media';
+import { EmojiPicker } from './EmojiPicker';
 
 interface PendingAttachment {
   file: File;
@@ -31,6 +32,7 @@ interface MessageInputProps {
   replyTo?: TimelineMessage | null;
   editingMessage?: TimelineMessage | null;
   externalDroppedFile?: File | null;
+  initialEmojiOpen?: boolean;
   onConsumeDroppedFile?: () => void;
   onCancelReplyOrEdit?: () => void;
   onRequestEditLastOwn?: () => void;
@@ -76,6 +78,7 @@ export function MessageInput({
   replyTo = null,
   editingMessage = null,
   externalDroppedFile = null,
+  initialEmojiOpen = false,
   onConsumeDroppedFile,
   onCancelReplyOrEdit,
   onRequestEditLastOwn,
@@ -91,6 +94,7 @@ export function MessageInput({
   const [sending, setSending] = useState(false);
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
+  const [emojiOpen, setEmojiOpen] = useState(initialEmojiOpen);
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -221,6 +225,30 @@ export function MessageInput({
     }
   };
 
+  const handleInsertEmoji = useCallback(
+    (emoji: string) => {
+      const el = textareaRef.current;
+      const start = el?.selectionStart ?? text.length;
+      const end = el?.selectionEnd ?? text.length;
+      const next = text.slice(0, start) + emoji + text.slice(end);
+      setText(next);
+      setInputError(null);
+      if (!editingMessage) {
+        saveDraft(roomId, next);
+      }
+      if (next.trim().length > 0) {
+        onTyping();
+      }
+      requestAnimationFrame(() => {
+        if (!el) return;
+        const nextCursor = start + emoji.length;
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      });
+    },
+    [text, editingMessage, roomId, onTyping],
+  );
+
   const handleSubmit = useCallback(async () => {
     if (disabled || sending) return;
     const trimmed = text.trim();
@@ -274,6 +302,7 @@ export function MessageInput({
 
     setSending(true);
     setInputError(null);
+    setEmojiOpen(false);
     setText('');
     clearDraft(roomId);
     onStopTyping();
@@ -599,7 +628,13 @@ export function MessageInput({
             </>
           )}
 
-          <div className="flex-1 min-w-0">
+          <div className="relative flex-1 min-w-0">
+            <EmojiPicker
+              open={emojiOpen}
+              onSelect={handleInsertEmoji}
+              onClose={() => setEmojiOpen(false)}
+            />
+
             <textarea
               ref={textareaRef}
               rows={1}
@@ -619,8 +654,24 @@ export function MessageInput({
               }
               aria-label="Текст сообщения"
               data-testid="message-input"
-              className="w-full min-h-11 max-h-32 px-3.5 py-2.5 rounded-2xl bg-surface border border-border-default text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted resize-none focus:border-border-focus disabled:opacity-50"
+              className="w-full min-h-11 max-h-32 pl-3.5 pr-11 py-2.5 rounded-2xl bg-surface border border-border-default text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted resize-none focus:border-border-focus disabled:opacity-50"
             />
+
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setEmojiOpen((v) => !v)}
+              aria-label="Открыть панель эмодзи"
+              aria-expanded={emojiOpen}
+              data-testid="emoji-toggle-button"
+              className={`absolute right-0.5 bottom-0.5 w-10 h-10 rounded-xl flex items-center justify-center text-[19px] leading-none transition-colors cursor-pointer disabled:opacity-45 ${
+                emojiOpen
+                  ? 'bg-accent-soft'
+                  : 'text-text-secondary hover:bg-surface-elevated'
+              }`}
+            >
+              <span aria-hidden="true">😊</span>
+            </button>
           </div>
 
           {showMicButton ? (

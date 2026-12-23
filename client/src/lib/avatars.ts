@@ -56,12 +56,18 @@ export function getGroupSenderColor(userId: string): string {
 export function getInitials(name: string): string {
   const cleaned = name.trim().replace(/^@/, '');
   if (!cleaned) return 'G';
-  const words = cleaned.split(/[\s._-]+/).filter(Boolean);
+  const words = cleaned
+    .split(/[\s._\-·/|,;:]+/)
+    .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter((w) => /[\p{L}\p{N}]/u.test(w));
+
   if (words.length >= 2) {
     const first = Array.from(words[0] ?? '')[0] ?? '';
     const second = Array.from(words[1] ?? '')[0] ?? '';
     return `${first}${second}`.toUpperCase();
   }
-  const chars = Array.from(cleaned);
+  const single = words[0];
+  if (!single) return 'G';
+  const chars = Array.from(single);
   return chars.slice(0, 2).join('').toUpperCase();
 }

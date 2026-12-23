@@ -40,9 +40,10 @@ federation_domain_whitelist: []
 trusted_key_servers: []
 suppress_key_server_warning: true
 user_directory:
-  enabled: false
+  enabled: true
+  search_all_users: true
 require_auth_for_profile_requests: true
-limit_profile_requests_to_users_who_share_rooms: true
+limit_profile_requests_to_users_who_share_rooms: false
 allow_public_rooms_without_auth: false
 room_list_publication_rules:
   - action: deny

@@ -10,6 +10,7 @@ import type { MatrixClient } from 'matrix-js-sdk';
 import { AppShell } from '../components/AppShell';
 import { Avatar } from '../components/Avatar';
 import { RecoveryKeyDialog } from '../components/RecoveryKeyDialog';
+import { buildProfileLink } from '../lib/inviteLinks';
 import {
   isAutoTranscribeEnabled,
   isSoundEnabled,
@@ -61,6 +62,7 @@ export interface SettingsPageProps {
   isStandalonePwa?: boolean;
   onInstallPwa?: () => Promise<void> | void;
   onProfileUpdated?: () => void;
+  onOpenInviteModal?: () => void;
   /** Optional static data for dev preview harness */
   previewData?: SettingsViewData;
   initialRecoveryOpen?: boolean;
@@ -85,6 +87,7 @@ export function SettingsPage({
   isStandalonePwa = false,
   onInstallPwa,
   onProfileUpdated,
+  onOpenInviteModal,
   previewData,
   initialRecoveryOpen = false,
 }: SettingsPageProps) {
@@ -102,6 +105,7 @@ export function SettingsPage({
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [copiedMyLink, setCopiedMyLink] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   // Appearance & Chat preferences
@@ -478,6 +482,39 @@ export function SettingsPage({
               {profileError}
             </p>
           )}
+
+          {/* Share profile link & invite friend */}
+          <div className="pt-2 border-t border-border-subtle grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (!userId) return;
+                const link = buildProfileLink(window.location.origin, userId);
+                void navigator.clipboard
+                  ?.writeText(link)
+                  .then(() => {
+                    setCopiedMyLink(true);
+                    window.setTimeout(() => setCopiedMyLink(false), 2000);
+                  })
+                  .catch(() => {});
+              }}
+              data-testid="settings-copy-profile-link"
+              className="min-h-11 px-3.5 rounded-xl bg-surface-elevated border border-border-default text-[13px] font-medium text-text-primary hover:bg-canvas transition-colors cursor-pointer"
+            >
+              {copiedMyLink ? 'Ссылка скопирована ✓' : '🔗 Скопировать мою ссылку'}
+            </button>
+
+            {onOpenInviteModal && (
+              <button
+                type="button"
+                onClick={onOpenInviteModal}
+                data-testid="settings-open-invite-modal"
+                className="min-h-11 px-3.5 rounded-xl bg-accent-soft border border-accent-solid/45 text-[13px] font-semibold text-accent-text hover:text-text-primary transition-colors cursor-pointer"
+              >
+                🤝 Пригласить друга
+              </button>
+            )}
+          </div>
         </section>
 
         {/* Appearance: 4 themes */}
@@ -990,3 +1027,5 @@ export function SettingsPage({
 
   return <AppShell variant="chat">{content}</AppShell>;
 }
+
+export default SettingsPage;

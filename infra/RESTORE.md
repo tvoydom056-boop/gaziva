@@ -15,6 +15,7 @@
 3. Файлы бэкапа за одну дату:
    - `backups/db-YYYY-MM-DD.dump` — бинарный дамп PostgreSQL (`pg_dump -Fc`);
    - `backups/conf-YYYY-MM-DD.tgz` — архив с `infra/synapse/*.signing.key`, `infra/synapse/homeserver.yaml`, `infra/sygnal/sygnal.yaml`, `infra/sygnal/secrets/vapid_private.pem`, `.env` (и `infra/synapse/log.config`);
+   - `backups/api-YYYY-MM-DD.tgz` *(опционально, создаётся автоматически если `./data/api` не пуста)* — архив SQLite-базы инвайтов `./data/api/invites.db` (владелец в контейнере `whisper`: UID/GID `1000:1000`);
    - `backups/media-YYYY-MM-DD.tgz` *(опционально, создаётся автоматически если `infra/synapse/media_store` не пуста)* — архив медиа-хранилища Synapse с зашифрованными вложениями, голосовыми сообщениями и аватарами.
 4. Ключ восстановления E2EE (Recovery Key) одного из пользователей — для финальной проверки расшифровки старой истории.
 
@@ -45,6 +46,16 @@ chmod 700 backups
 # (скопируй db-YYYY-MM-DD.dump, conf-YYYY-MM-DD.tgz и при наличии media-YYYY-MM-DD.tgz в ./backups/)
 
 tar xzf backups/conf-YYYY-MM-DD.tgz
+```
+
+Если есть архив базы инвайтов (`backups/api-YYYY-MM-DD.tgz`), распакуй его в корень репозитория и выставь владельца `1000:1000` (пользователь `app` в контейнере `whisper`):
+
+```bash
+mkdir -p data/api
+if [[ -f backups/api-YYYY-MM-DD.tgz ]]; then
+  tar xzf backups/api-YYYY-MM-DD.tgz
+fi
+chown -R 1000:1000 data/api
 ```
 
 Если есть архив медиа-хранилища (`backups/media-YYYY-MM-DD.tgz`), распакуй его в корень репозитория (архив содержит относительный путь `infra/synapse/media_store`):
@@ -139,6 +150,8 @@ docker compose logs --tail=50 synapse sygnal whisper caddy
 - `/_synapse/admin/v1/server_version` → `404`;
 - `/_matrix/federation/v1/version` → `404`;
 - `POST /api/transcribe` без токена → `401`;
+- `POST /api/invites` и `GET /api/invites` без токена → `401`;
+- `POST /api/register` с невалидным инвайтом → `400`/`404`;
 - CSP содержит `'wasm-unsafe-eval'` и `media-src 'self' blob:` без `'unsafe-eval'`, на `/sw.js` и `/index.html` установлен `Cache-Control: no-cache`;
 - в `event_json` нет открытого текста пробной фразы (`0`).
 

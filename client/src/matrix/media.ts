@@ -10,6 +10,7 @@ import type {
   FileContent,
   ImageContent,
 } from 'matrix-js-sdk/lib/@types/media';
+import { MediaLruCache } from '../lib/mediaLruCache';
 import type { VoiceRecordingResult } from '../lib/voiceRecorder';
 import {
   decryptAttachment,
@@ -187,6 +188,60 @@ export async function downloadAndDecryptBlobUrl(
   };
 }
 
+// Bounded LRU cache (40 entries) for decrypted media Object URLs.
+// Lifecycle of cached URLs is owned by this cache — consumers MUST NOT revoke them directly.
+const decryptedMediaLruCache = new MediaLruCache(40);
+const inFlightDecryptedMedia = new Map<string, Promise<string>>();
+
+export function getEncryptedFileCacheKey(file: EncryptedFile): string {
+  const sha256 =
+    file.hashes && typeof file.hashes.sha256 === 'string'
+      ? file.hashes.sha256
+      : '';
+  return `${file.url}:${sha256}`;
+}
+
+/**
+ * Downloads & decrypts an EncryptedFile via MSC3916 + SHA-256 verification,
+ * returning a cached `blob:` URL managed by the bounded LRU cache (capacity 40).
+ * Callers MUST NOT call `URL.revokeObjectURL` on the returned URL.
+ */
+export async function downloadAndDecryptCachedBlobUrl(
+  client: MatrixClient,
+  file: EncryptedFile,
+  mimeType = 'application/octet-stream',
+): Promise<string> {
+  const cacheKey = getEncryptedFileCacheKey(file);
+  const cached = decryptedMediaLruCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const inFlight = inFlightDecryptedMedia.get(cacheKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const task = (async (): Promise<string> => {
+    const handle = await downloadAndDecryptBlobUrl(client, file, mimeType);
+    decryptedMediaLruCache.set(cacheKey, handle.url);
+    return handle.url;
+  })();
+
+  inFlightDecryptedMedia.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightDecryptedMedia.delete(cacheKey);
+  }
+}
+
+export function getCachedDecryptedMediaUrl(
+  file: EncryptedFile,
+): string | undefined {
+  return decryptedMediaLruCache.get(getEncryptedFileCacheKey(file));
+}
+
 // Authenticated avatar / unencrypted MXC cache (MSC3916)
 const authenticatedMxcCache = new Map<string, string>();
 const inFlightMxcRequests = new Map<string, Promise<string | null>>();
@@ -244,6 +299,12 @@ export function revokeAllCachedMxcUrls(): void {
   }
   authenticatedMxcCache.clear();
   inFlightMxcRequests.clear();
+}
+
+export function revokeAllCachedMediaUrls(): void {
+  decryptedMediaLruCache.clear();
+  inFlightDecryptedMedia.clear();
+  revokeAllCachedMxcUrls();
 }
 
 export async function sendEncryptedImage(

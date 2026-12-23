@@ -1,13 +1,19 @@
 import { useEffect, useState } from 'react';
 import { AppShell } from '../components/AppShell';
-import { ChatHeader } from '../components/ChatHeader';
+import { ChatHeader, type GroupMemberEntry } from '../components/ChatHeader';
+import { ChatInfoDrawer } from '../components/ChatInfoDrawer';
 import { ChatList } from '../components/ChatList';
+import { InviteModal } from '../components/InviteModal';
 import { Lightbox, type LightboxImageData } from '../components/Lightbox';
 import { MessageInput } from '../components/MessageInput';
 import { MessageList } from '../components/MessageList';
+import { NavigationDrawer } from '../components/NavigationDrawer';
+import type { ChatPrefs } from '../lib/chatPrefs';
 import { applyTheme, isValidTheme, type ThemeId } from '../lib/theme';
 import type { TimelineMessage } from '../lib/timelineAggregator';
+import type { InviteRecord } from '../matrix/invites';
 import type { ChatListItem, InviteListItem } from '../matrix/rooms';
+import { InviteRegisterPage } from '../pages/InviteRegister';
 import { LoginPage } from '../pages/Login';
 import { OtherTabPage } from '../pages/OtherTab';
 import { SettingsPage, type SettingsViewData } from '../pages/Settings';
@@ -15,8 +21,11 @@ import { SetupPage } from '../pages/Setup';
 
 const NOW = Date.now();
 
-// Local deterministic SVG photo preview (no network dependency)
-const SAMPLE_PHOTO_SVG = encodeURIComponent(`
+function makeSvgDataUrl(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+const SAMPLE_PHOTO_URL = makeSvgDataUrl(`
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 540" width="800" height="540">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
@@ -37,18 +46,48 @@ const SAMPLE_PHOTO_SVG = encodeURIComponent(`
   <path d="M0 370 L165 255 L325 352 L480 238 L660 342 L800 285 L800 540 L0 540 Z" fill="#1e1b4b"/>
   <path d="M0 415 L140 340 L290 405 L455 322 L630 398 L800 355 L800 540 L0 540 Z" fill="#0f172a"/>
   <path d="M0 468 Q200 442 400 468 T800 462 L800 540 L0 540 Z" fill="#090d16"/>
-  <circle cx="145" cy="96" r="2.2" fill="#e2e8f0" opacity="0.85"/>
-  <circle cx="240" cy="64" r="1.8" fill="#e2e8f0" opacity="0.7"/>
-  <circle cx="670" cy="82" r="2.4" fill="#fef08a" opacity="0.8"/>
-  <circle cx="580" cy="134" r="1.6" fill="#e2e8f0" opacity="0.65"/>
 </svg>
 `);
-const SAMPLE_PHOTO_URL = `data:image/svg+xml;charset=utf-8,${SAMPLE_PHOTO_SVG}`;
+
+const SAMPLE_PHOTO_2 = makeSvgDataUrl(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" width="600" height="600">
+  <defs>
+    <linearGradient id="g2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#064e3b"/>
+      <stop offset="55%" stop-color="#0f766e"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="600" fill="url(#g2)"/>
+  <circle cx="430" cy="170" r="78" fill="#fef08a" opacity="0.85"/>
+  <path d="M0 420 Q180 340 360 410 T600 385 L600 600 L0 600 Z" fill="#042f2e"/>
+</svg>
+`);
+
+const SAMPLE_PHOTO_3 = makeSvgDataUrl(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" width="600" height="600">
+  <defs>
+    <linearGradient id="g3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3b0764"/>
+      <stop offset="60%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#ec4899"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="600" fill="url(#g3)"/>
+  <circle cx="190" cy="210" r="95" fill="#f5d0fe" opacity="0.35"/>
+  <path d="M0 440 L180 310 L350 420 L500 290 L600 370 L600 600 L0 600 Z" fill="#1e1b4b"/>
+</svg>
+`);
 
 const SAMPLE_WAVEFORM = [
   240, 420, 680, 520, 890, 960, 720, 440, 310, 620, 840, 980, 760, 540, 380,
   710, 920, 810, 490, 340, 660, 880, 740, 510, 390, 580, 420, 260,
 ];
+
+const SAMPLE_CHAT_PREFS: ChatPrefs = {
+  pinnedRoomIds: ['!dm-petr:chat.gaziva.ru'],
+  mutedRoomIds: ['!group-family:chat.gaziva.ru'],
+};
 
 const SAMPLE_SAVED_ROOM: ChatListItem = {
   roomId: '!saved:chat.gaziva.ru',
@@ -64,6 +103,8 @@ const SAMPLE_SAVED_ROOM: ChatListItem = {
   isOnline: false,
   isTyping: false,
   isEncrypted: true,
+  lastMessageOwn: true,
+  lastMessageStatus: null,
 };
 
 const SAMPLE_CHATS: ChatListItem[] = [
@@ -71,7 +112,7 @@ const SAMPLE_CHATS: ChatListItem[] = [
     roomId: '!dm-petr:chat.gaziva.ru',
     name: 'Пётр',
     avatarMxc: null,
-    lastMessagePreview: '🎤 Заскочу к восьми, захвати кофе!',
+    lastMessagePreview: 'Договорились! Кофе уже заварил, жду к 20:00 ☕',
     lastMessageTs: NOW - 2 * 60 * 1000,
     unreadCount: 2,
     isSaved: false,
@@ -81,6 +122,8 @@ const SAMPLE_CHATS: ChatListItem[] = [
     isOnline: true,
     isTyping: false,
     isEncrypted: true,
+    lastMessageOwn: true,
+    lastMessageStatus: 'read',
   },
   {
     roomId: '!group-family:chat.gaziva.ru',
@@ -96,12 +139,14 @@ const SAMPLE_CHATS: ChatListItem[] = [
     isOnline: false,
     isTyping: false,
     isEncrypted: true,
+    lastMessageOwn: false,
+    lastMessageStatus: null,
   },
   {
     roomId: '!dm-anna:chat.gaziva.ru',
     name: 'Анна',
     avatarMxc: null,
-    lastMessagePreview: 'Печатает…',
+    lastMessagePreview: 'Отправила билеты на поезд',
     lastMessageTs: NOW - 3 * 60 * 60 * 1000,
     unreadCount: 0,
     isSaved: false,
@@ -109,30 +154,47 @@ const SAMPLE_CHATS: ChatListItem[] = [
     partnerUserId: '@anna:chat.gaziva.ru',
     memberCount: 2,
     isOnline: true,
-    isTyping: true,
+    isTyping: false,
     isEncrypted: true,
+    lastMessageOwn: true,
+    lastMessageStatus: 'sent',
   },
-];
-
-const SAMPLE_INVITES: InviteListItem[] = [
   {
-    roomId: '!invite-trip:chat.gaziva.ru',
-    name: 'Поездка на Алтай',
-    inviterId: '@max:chat.gaziva.ru',
-    inviterName: 'Максим',
-    isDirect: false,
+    roomId: '!group-dev:chat.gaziva.ru',
+    name: 'Друзья · Алтай',
     avatarMxc: null,
+    lastMessagePreview: 'Максим: Берём палатки и спальники',
+    lastMessageTs: NOW - 26 * 60 * 60 * 1000,
+    unreadCount: 0,
+    isSaved: false,
+    isDirect: false,
+    partnerUserId: null,
+    memberCount: 6,
+    isOnline: false,
+    isTyping: false,
+    isEncrypted: true,
+    lastMessageOwn: false,
+    lastMessageStatus: null,
   },
 ];
 
-const SAMPLE_MESSAGES_V2: TimelineMessage[] = [
+const SAMPLE_INVITES: InviteListItem[] = [];
+
+const SAMPLE_GROUP_MEMBERS: GroupMemberEntry[] = [
+  { userId: '@ivan:chat.gaziva.ru', displayName: 'Иван', avatarMxc: null },
+  { userId: '@petr:chat.gaziva.ru', displayName: 'Пётр', avatarMxc: null },
+  { userId: '@anna:chat.gaziva.ru', displayName: 'Анна', avatarMxc: null },
+  { userId: '@max:chat.gaziva.ru', displayName: 'Максим', avatarMxc: null },
+];
+
+const SAMPLE_MESSAGES_V3: TimelineMessage[] = [
   {
-    id: 'v2-photo',
+    id: 'v3-photo-1',
     senderId: '@petr:chat.gaziva.ru',
     senderName: 'Пётр',
     kind: 'image',
     body: 'Закат с балкона, фото зашифровано AES-CTR',
-    timestamp: NOW - 14 * 60 * 1000,
+    timestamp: NOW - 16 * 60 * 1000,
     isOwn: false,
     status: null,
     isUndecryptable: false,
@@ -150,7 +212,45 @@ const SAMPLE_MESSAGES_V2: TimelineMessage[] = [
     ],
   },
   {
-    id: 'v2-voice',
+    id: 'v3-photo-2',
+    senderId: '@anna:chat.gaziva.ru',
+    senderName: 'Анна',
+    kind: 'image',
+    body: 'Утро у озера',
+    timestamp: NOW - 15 * 60 * 1000,
+    isOwn: false,
+    status: null,
+    isUndecryptable: false,
+    media: {
+      previewUrl: SAMPLE_PHOTO_2,
+      mimeType: 'image/svg+xml',
+      width: 600,
+      height: 600,
+      filename: 'lake-morning.jpg',
+      size: 192_000,
+    },
+  },
+  {
+    id: 'v3-photo-3',
+    senderId: '@anna:chat.gaziva.ru',
+    senderName: 'Анна',
+    kind: 'image',
+    body: 'И вечер в горах',
+    timestamp: NOW - 14 * 60 * 1000,
+    isOwn: false,
+    status: null,
+    isUndecryptable: false,
+    media: {
+      previewUrl: SAMPLE_PHOTO_3,
+      mimeType: 'image/svg+xml',
+      width: 600,
+      height: 600,
+      filename: 'mountains-dusk.jpg',
+      size: 215_000,
+    },
+  },
+  {
+    id: 'v3-voice',
     senderId: '@petr:chat.gaziva.ru',
     senderName: 'Пётр',
     kind: 'voice',
@@ -173,7 +273,23 @@ const SAMPLE_MESSAGES_V2: TimelineMessage[] = [
     ],
   },
   {
-    id: 'v2-reply-edited',
+    id: 'v3-file',
+    senderId: '@petr:chat.gaziva.ru',
+    senderName: 'Пётр',
+    kind: 'file',
+    body: 'Маршрут_Алтай_2026.pdf',
+    timestamp: NOW - 5 * 60 * 1000,
+    isOwn: false,
+    status: null,
+    isUndecryptable: false,
+    media: {
+      mimeType: 'application/pdf',
+      filename: 'Маршрут_Алтай_2026.pdf',
+      size: 1_420_000,
+    },
+  },
+  {
+    id: 'v3-reply-edited',
     senderId: '@ivan:chat.gaziva.ru',
     senderName: 'Иван',
     kind: 'text',
@@ -184,7 +300,7 @@ const SAMPLE_MESSAGES_V2: TimelineMessage[] = [
     isUndecryptable: false,
     edited: true,
     replyTo: {
-      eventId: 'v2-voice',
+      eventId: 'v3-voice',
       senderId: '@petr:chat.gaziva.ru',
       senderName: 'Пётр',
       body: '🎤 Привет! Буду у тебя около восьми, захвати, пожалуйста, термос с кофе и зарядку.',
@@ -194,6 +310,21 @@ const SAMPLE_MESSAGES_V2: TimelineMessage[] = [
       { key: '❤️', count: 2, reactedByMe: true, myReactionEventId: '$r3' },
       { key: '🎉', count: 1, reactedByMe: false, myReactionEventId: null },
     ],
+  },
+];
+
+const SAMPLE_INVITE_RECORDS: InviteRecord[] = [
+  {
+    code: 'gzv_7k9mP2xQ',
+    maxUses: 5,
+    usesCount: 1,
+    expiresAt: new Date(NOW + 6 * 24 * 60 * 60 * 1000).toISOString(),
+  },
+  {
+    code: 'gzv_3nVb8rLw',
+    maxUses: 1,
+    usesCount: 0,
+    expiresAt: new Date(NOW + 3 * 24 * 60 * 60 * 1000).toISOString(),
   },
 ];
 
@@ -241,9 +372,15 @@ const SAMPLE_SETTINGS: SettingsViewData = {
 function ChatPanePreview({
   showBackButton,
   initialLightbox = false,
+  initialChatInfoOpen = false,
+  initialEmojiOpen = false,
+  isGroupChat = false,
 }: {
   showBackButton: boolean;
   initialLightbox?: boolean;
+  initialChatInfoOpen?: boolean;
+  initialEmojiOpen?: boolean;
+  isGroupChat?: boolean;
 }) {
   const [lightboxImage, setLightboxImage] = useState<LightboxImageData | null>(
     initialLightbox
@@ -256,56 +393,85 @@ function ChatPanePreview({
   );
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [chatInfoOpen, setChatInfoOpen] = useState(initialChatInfoOpen);
+  const [muted, setMuted] = useState(false);
 
   return (
-    <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-canvas">
-      <ChatHeader
+    <div className="flex-1 min-w-0 h-full flex overflow-hidden bg-canvas">
+      <div className="flex-1 min-w-0 min-[1200px]:min-w-[480px] h-full flex flex-col overflow-hidden bg-canvas">
+        <ChatHeader
+          roomId="!dm-petr:chat.gaziva.ru"
+          avatarId="@petr:chat.gaziva.ru"
+          partnerName={isGroupChat ? 'Семья' : 'Пётр'}
+          isGroup={isGroupChat}
+          groupMembers={SAMPLE_GROUP_MEMBERS}
+          isOnline={!isGroupChat}
+          statusText={isGroupChat ? '4 участн.' : 'в сети'}
+          isEncrypted
+          showBackButton={showBackButton}
+          onBack={() => {}}
+          onOpenChatInfo={() => setChatInfoOpen((v) => !v)}
+          chatInfoOpen={chatInfoOpen}
+          searchOpen={searchOpen}
+          searchQuery={searchQuery}
+          searchMatchIndex={0}
+          searchMatchTotal={searchQuery ? 1 : 0}
+          onToggleSearch={() => setSearchOpen((v) => !v)}
+          onSearchQueryChange={setSearchQuery}
+          onCloseSearch={() => {
+            setSearchOpen(false);
+            setSearchQuery('');
+          }}
+        />
+        <MessageList
+          roomId="!dm-petr:chat.gaziva.ru"
+          messages={SAMPLE_MESSAGES_V3}
+          isGroupChat={isGroupChat}
+          hasMoreHistory={false}
+          isLoadingHistory={false}
+          isPartnerTyping={false}
+          unreadCount={0}
+          searchQuery={searchOpen ? searchQuery : ''}
+          previewVoiceRateById={{ 'v3-voice': 1.5 }}
+          onLoadOlder={async () => false}
+          onRetryMessage={() => {}}
+          onOpenRecovery={() => {}}
+          onReply={() => {}}
+          onEdit={() => {}}
+          onDelete={() => {}}
+          onToggleReaction={() => {}}
+          onOpenLightbox={setLightboxImage}
+        />
+        <MessageInput
+          roomId="preview-room-v3"
+          initialEmojiOpen={initialEmojiOpen}
+          onSend={() => {}}
+          onSendImage={() => {}}
+          onSendFile={() => {}}
+          onSendVoice={() => {}}
+          onTyping={() => {}}
+          onStopTyping={() => {}}
+        />
+      </div>
+
+      <ChatInfoDrawer
+        open={chatInfoOpen}
         roomId="!dm-petr:chat.gaziva.ru"
+        title={isGroupChat ? 'Семья' : 'Пётр'}
         avatarId="@petr:chat.gaziva.ru"
-        partnerName="Пётр"
-        isOnline
-        statusText="в сети"
-        isEncrypted
-        showBackButton={showBackButton}
-        onBack={() => {}}
-        searchOpen={searchOpen}
-        searchQuery={searchQuery}
-        searchMatchIndex={0}
-        searchMatchTotal={searchQuery ? 1 : 0}
-        onToggleSearch={() => setSearchOpen((v) => !v)}
-        onSearchQueryChange={setSearchQuery}
-        onCloseSearch={() => {
-          setSearchOpen(false);
-          setSearchQuery('');
-        }}
-      />
-      <MessageList
-        roomId="!dm-petr:chat.gaziva.ru"
-        messages={SAMPLE_MESSAGES_V2}
-        hasMoreHistory={false}
-        isLoadingHistory={false}
-        isPartnerTyping={false}
-        unreadCount={0}
-        searchQuery={searchOpen ? searchQuery : ''}
-        previewVoiceRateById={{ 'v2-voice': 1.5 }}
-        onLoadOlder={async () => false}
-        onRetryMessage={() => {}}
-        onOpenRecovery={() => {}}
-        onReply={() => {}}
-        onEdit={() => {}}
-        onDelete={() => {}}
-        onToggleReaction={() => {}}
+        isGroup={isGroupChat}
+        partnerUserId={isGroupChat ? null : '@petr:chat.gaziva.ru'}
+        isOnline={!isGroupChat}
+        statusText={isGroupChat ? '4 участников' : 'в сети'}
+        isMuted={muted}
+        messages={SAMPLE_MESSAGES_V3}
+        groupMembers={SAMPLE_GROUP_MEMBERS}
+        onClose={() => setChatInfoOpen(false)}
+        onOpenSearch={() => setSearchOpen(true)}
+        onToggleMute={() => setMuted((v) => !v)}
         onOpenLightbox={setLightboxImage}
       />
-      <MessageInput
-        roomId="preview-room-v2"
-        onSend={() => {}}
-        onSendImage={() => {}}
-        onSendFile={() => {}}
-        onSendVoice={() => {}}
-        onTyping={() => {}}
-        onStopTyping={() => {}}
-      />
+
       <Lightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
@@ -315,6 +481,10 @@ export function PreviewHarness() {
   const params = new URLSearchParams(window.location.search);
   const view = params.get('preview') ?? 'workspace';
   const themeParam = params.get('theme');
+
+  const [prefs, setPrefs] = useState<ChatPrefs>(SAMPLE_CHAT_PREFS);
+  const [drawerOpen, setDrawerOpen] = useState(view === 'drawer');
+  const [inviteOpen, setInviteOpen] = useState(view === 'invite-modal');
 
   useEffect(() => {
     const theme: ThemeId = isValidTheme(themeParam) ? themeParam : 'indigo';
@@ -326,6 +496,25 @@ export function PreviewHarness() {
       <LoginPage
         onLogin={async () => {}}
         initialError={params.has('error') ? 'Неверный логин или пароль' : null}
+      />
+    );
+  }
+
+  if (view === 'invite-register') {
+    return (
+      <InviteRegisterPage
+        inviteCode="gzv_7k9mP2xQ"
+        onRegistered={async () => {}}
+        onGoToLogin={() => {}}
+        previewMode={{
+          state: 'ready',
+          preview: {
+            code: 'gzv_7k9mP2xQ',
+            valid: true,
+            inviterName: 'Пётр',
+            serverName: 'chat.gaziva.ru',
+          },
+        }}
       />
     );
   }
@@ -364,6 +553,7 @@ export function PreviewHarness() {
         onLogout={async () => {}}
         canInstallPwa
         onInstallPwa={() => {}}
+        onOpenInviteModal={() => setInviteOpen(true)}
         previewData={SAMPLE_SETTINGS}
       />
     );
@@ -395,22 +585,41 @@ export function PreviewHarness() {
           chats={SAMPLE_CHATS}
           invites={SAMPLE_INVITES}
           activeRoomId={null}
-          canInstallPwa
-          onInstallPwa={() => {}}
+          chatPrefs={prefs}
+          canInstallPwa={false}
           onSelectRoom={() => {}}
           onAcceptInvite={() => {}}
           onDeclineInvite={() => {}}
           onOpenNewChat={() => {}}
-          onOpenSettings={() => {}}
+          onOpenDrawer={() => setDrawerOpen(true)}
+          onTogglePin={(id) =>
+            setPrefs((p) => ({
+              ...p,
+              pinnedRoomIds: p.pinnedRoomIds.includes(id)
+                ? p.pinnedRoomIds.filter((x) => x !== id)
+                : [...p.pinnedRoomIds, id],
+            }))
+          }
+          onToggleMute={(id) =>
+            setPrefs((p) => ({
+              ...p,
+              mutedRoomIds: p.mutedRoomIds.includes(id)
+                ? p.mutedRoomIds.filter((x) => x !== id)
+                : [...p.mutedRoomIds, id],
+            }))
+          }
         />
       </AppShell>
     );
   }
 
-  if (view === 'chat') {
+  if (view === 'chat' || view === 'chat-info-mobile') {
     return (
       <AppShell variant="chat">
-        <ChatPanePreview showBackButton />
+        <ChatPanePreview
+          showBackButton
+          initialChatInfoOpen={view === 'chat-info-mobile'}
+        />
       </AppShell>
     );
   }
@@ -423,25 +632,88 @@ export function PreviewHarness() {
     );
   }
 
-  // Default: 2-column desktop workspace
+  // Default & v3 desktop overlays: workspace / chat-info / drawer / invite-modal / emoji-picker
   return (
     <AppShell variant="workspace">
-      <ChatList
+      <div className="hidden md:flex w-[320px] shrink-0 h-full">
+        <ChatList
+          myUserId="@ivan:chat.gaziva.ru"
+          myDisplayName="Иван"
+          savedRoom={SAMPLE_SAVED_ROOM}
+          chats={SAMPLE_CHATS}
+          invites={SAMPLE_INVITES}
+          activeRoomId="!dm-petr:chat.gaziva.ru"
+          chatPrefs={prefs}
+          canInstallPwa={false}
+          onSelectRoom={() => {}}
+          onAcceptInvite={() => {}}
+          onDeclineInvite={() => {}}
+          onOpenNewChat={() => {}}
+          onOpenDrawer={() => setDrawerOpen(true)}
+          onTogglePin={(id) =>
+            setPrefs((p) => ({
+              ...p,
+              pinnedRoomIds: p.pinnedRoomIds.includes(id)
+                ? p.pinnedRoomIds.filter((x) => x !== id)
+                : [...p.pinnedRoomIds, id],
+            }))
+          }
+          onToggleMute={(id) =>
+            setPrefs((p) => ({
+              ...p,
+              mutedRoomIds: p.mutedRoomIds.includes(id)
+                ? p.mutedRoomIds.filter((x) => x !== id)
+                : [...p.mutedRoomIds, id],
+            }))
+          }
+        />
+      </div>
+
+      {/* Mobile chat list behind mobile drawer */}
+      <div className="flex md:hidden w-full h-full">
+        <ChatList
+          myUserId="@ivan:chat.gaziva.ru"
+          myDisplayName="Иван"
+          savedRoom={SAMPLE_SAVED_ROOM}
+          chats={SAMPLE_CHATS}
+          invites={SAMPLE_INVITES}
+          activeRoomId={null}
+          chatPrefs={prefs}
+          canInstallPwa={false}
+          onSelectRoom={() => {}}
+          onAcceptInvite={() => {}}
+          onDeclineInvite={() => {}}
+          onOpenNewChat={() => {}}
+          onOpenDrawer={() => setDrawerOpen(true)}
+        />
+      </div>
+
+      <div className="hidden md:flex flex-1 min-w-0 h-full overflow-hidden">
+        <ChatPanePreview
+          showBackButton={false}
+          initialChatInfoOpen={view === 'chat-info'}
+          initialEmojiOpen={view === 'emoji-picker'}
+        />
+      </div>
+
+      <NavigationDrawer
+        open={drawerOpen}
         myUserId="@ivan:chat.gaziva.ru"
         myDisplayName="Иван"
-        savedRoom={SAMPLE_SAVED_ROOM}
-        chats={SAMPLE_CHATS}
-        invites={SAMPLE_INVITES}
-        activeRoomId="!dm-petr:chat.gaziva.ru"
-        canInstallPwa
-        onInstallPwa={() => {}}
-        onSelectRoom={() => {}}
-        onAcceptInvite={() => {}}
-        onDeclineInvite={() => {}}
-        onOpenNewChat={() => {}}
+        onClose={() => setDrawerOpen(false)}
+        onOpenSaved={() => {}}
+        onOpenNewGroup={() => {}}
+        onOpenInviteFriend={() => setInviteOpen(true)}
         onOpenSettings={() => {}}
       />
-      <ChatPanePreview showBackButton={false} />
+
+      <InviteModal
+        open={inviteOpen}
+        client={null}
+        onClose={() => setInviteOpen(false)}
+        previewInvites={SAMPLE_INVITE_RECORDS}
+        previewCreatedCode="gzv_7k9mP2xQ"
+      />
     </AppShell>
   );
 }

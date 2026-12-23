@@ -1,5 +1,15 @@
-import { useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
+import {
+  computeFolderBadges,
+  EMPTY_CHAT_PREFS,
+  filterChatsByFolder,
+  isRoomMuted,
+  isRoomPinned,
+  sortChatsWithPrefs,
+  type ChatFolder,
+  type ChatPrefs,
+} from '../lib/chatPrefs';
 import { formatDateLabel, formatMessageTime } from '../lib/groupByDate';
 import type { ChatListItem, InviteListItem } from '../matrix/rooms';
 import { Avatar } from './Avatar';
@@ -13,14 +23,26 @@ interface ChatListProps {
   chats: ChatListItem[];
   invites: InviteListItem[];
   activeRoomId: string | null;
+  chatPrefs?: ChatPrefs;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
   onSelectRoom: (roomId: string) => void;
   onAcceptInvite: (roomId: string) => Promise<void> | void;
   onDeclineInvite: (roomId: string) => Promise<void> | void;
   onOpenNewChat: () => void;
-  onOpenSettings: () => void;
+  onOpenDrawer?: () => void;
+  onTogglePin?: (roomId: string) => void;
+  onToggleMute?: (roomId: string) => void;
+  /** Backwards-compatible fallback if drawer is not provided */
+  onOpenSettings?: () => void;
 }
+
+const FOLDERS: ReadonlyArray<{ id: ChatFolder; label: string; ariaLabel?: string }> = [
+  { id: 'all', label: 'Все' },
+  { id: 'direct', label: 'Личные' },
+  { id: 'groups', label: 'Группы' },
+  { id: 'unread', label: 'Новые', ariaLabel: 'Непрочитанные' },
+];
 
 function formatChatTime(ts: number): string {
   if (!ts) return '';
@@ -37,42 +59,335 @@ function formatChatTime(ts: number): string {
   }).format(new Date(ts));
 }
 
+function OutgoingPreviewCheck({
+  status,
+}: {
+  status: ChatListItem['lastMessageStatus'];
+}) {
+  if (!status) return null;
+  if (status === 'read') {
+    return (
+      <span
+        className="shrink-0 text-[12px] leading-none font-semibold text-bubble-out-read"
+        aria-label="Прочитано"
+      >
+        ✓✓
+      </span>
+    );
+  }
+  if (status === 'sent') {
+    return (
+      <span
+        className="shrink-0 text-[12px] leading-none font-semibold text-accent-text"
+        aria-label="Отправлено"
+      >
+        ✓
+      </span>
+    );
+  }
+  if (status === 'sending') {
+    return (
+      <span
+        className="shrink-0 text-[11px] leading-none text-text-muted"
+        aria-label="Отправляется"
+      >
+        ⏱
+      </span>
+    );
+  }
+  return (
+    <span
+      className="shrink-0 text-[11px] leading-none text-danger-text font-semibold"
+      aria-label="Ошибка отправки"
+    >
+      !
+    </span>
+  );
+}
+
+interface ChatListItemRowProps {
+  client?: MatrixClient | null;
+  item: ChatListItem;
+  isActive: boolean;
+  isPinned: boolean;
+  isMuted: boolean;
+  menuOpen: boolean;
+  onSelect: (roomId: string) => void;
+  onOpenMenu: (roomId: string | null) => void;
+  onTogglePin?: (roomId: string) => void;
+  onToggleMute?: (roomId: string) => void;
+}
+
+const ChatListItemRow = memo(function ChatListItemRow({
+  client,
+  item,
+  isActive,
+  isPinned,
+  isMuted,
+  menuOpen,
+  onSelect,
+  onOpenMenu,
+  onTogglePin,
+  onToggleMute,
+}: ChatListItemRowProps) {
+  const longPressRef = useRef<number | null>(null);
+  const canCustomize = !item.isSaved && Boolean(onTogglePin || onToggleMute);
+
+  const handleTouchStart = () => {
+    if (!canCustomize) return;
+    longPressRef.current = window.setTimeout(() => {
+      onOpenMenu(item.roomId);
+    }, 440);
+  };
+
+  const handleTouchEnd = () => {
+    if (longPressRef.current !== null) {
+      window.clearTimeout(longPressRef.current);
+      longPressRef.current = null;
+    }
+  };
+
+  return (
+    <div
+      className="relative mx-1.5"
+      onContextMenu={(e) => {
+        if (!canCustomize) return;
+        e.preventDefault();
+        onOpenMenu(menuOpen ? null : item.roomId);
+      }}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      onTouchMove={handleTouchEnd}
+    >
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => onSelect(item.roomId)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelect(item.roomId);
+          }
+        }}
+        data-testid={`chat-row-${item.roomId}`}
+        className={`group w-full h-[68px] px-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer rounded-xl ${
+          isActive
+            ? 'bg-accent-soft border border-accent-solid/40'
+            : 'hover:bg-surface border border-transparent'
+        }`}
+      >
+        <Avatar
+          id={item.partnerUserId || item.roomId}
+          name={item.name}
+          client={client}
+          avatarMxc={item.avatarMxc}
+          size="lg"
+          isSaved={item.isSaved}
+          isOnline={item.isOnline}
+          showPresence={item.isDirect}
+          presenceRingClass="border-sidebar"
+        />
+
+        <div className="flex-1 min-w-0">
+          {/* Row 1: name + mute icon + time */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-1">
+              <span className="text-[15px] leading-[20px] font-semibold text-text-primary truncate">
+                {item.name}
+              </span>
+              {!item.isDirect && !item.isSaved && (
+                <span className="shrink-0 text-[11px] text-text-muted tabular-nums">
+                  · {item.memberCount}
+                </span>
+              )}
+              {isMuted && (
+                <span
+                  className="shrink-0 text-[12px] leading-none opacity-80"
+                  aria-label="Без звука"
+                  title="Уведомления отключены"
+                  data-testid={`muted-icon-${item.roomId}`}
+                >
+                  🔇
+                </span>
+              )}
+            </div>
+
+            <div className="shrink-0 flex items-center gap-1">
+              {item.lastMessageTs > 0 && (
+                <span className="text-[11px] leading-[14px] text-text-muted tabular-nums">
+                  {formatChatTime(item.lastMessageTs)}
+                </span>
+              )}
+              {canCustomize && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenMenu(menuOpen ? null : item.roomId);
+                  }}
+                  aria-label={`Меню чата ${item.name}`}
+                  className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 w-7 h-7 rounded-lg hover:bg-surface-elevated text-text-muted hover:text-text-primary flex items-center justify-center transition-opacity cursor-pointer"
+                >
+                  <svg
+                    className="w-3.5 h-3.5"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <circle cx="5" cy="12" r="2" />
+                    <circle cx="12" cy="12" r="2" />
+                    <circle cx="19" cy="12" r="2" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Row 2: outgoing status + preview + pin + unread badge */}
+          <div className="mt-1 flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-1">
+              {!item.isTyping && item.lastMessageOwn && (
+                <OutgoingPreviewCheck status={item.lastMessageStatus} />
+              )}
+              <p
+                className={`text-[13px] leading-[18px] truncate ${
+                  item.isTyping
+                    ? 'text-accent-text font-medium'
+                    : 'text-text-secondary'
+                }`}
+              >
+                {item.lastMessagePreview || 'Нет сообщений'}
+              </p>
+            </div>
+
+            <div className="shrink-0 flex items-center gap-1.5">
+              {isPinned && !item.isSaved && (
+                <span
+                  className="text-[12px] leading-none opacity-85"
+                  aria-label="Закреплённый чат"
+                  title="Закреплён"
+                  data-testid={`pinned-icon-${item.roomId}`}
+                >
+                  📌
+                </span>
+              )}
+              {item.unreadCount > 0 && (
+                <span
+                  data-testid={`unread-badge-${item.roomId}`}
+                  className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] leading-5 font-semibold tabular-nums text-center ${
+                    isMuted
+                      ? 'bg-[#2a3044] text-[#cbd5e1]'
+                      : 'bg-accent-solid text-white'
+                  }`}
+                >
+                  {item.unreadCount > 99 ? '99+' : item.unreadCount}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Chat context menu */}
+      {menuOpen && canCustomize && (
+        <div
+          role="menu"
+          data-testid={`chat-context-menu-${item.roomId}`}
+          className="absolute right-2 top-[60px] z-30 w-[200px] rounded-2xl bg-surface-elevated border border-border-strong shadow-[0_12px_32px_rgba(0,0,0,0.65)] p-1.5 space-y-0.5 animate-pop-in"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {onTogglePin && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onTogglePin(item.roomId);
+                onOpenMenu(null);
+              }}
+              className="w-full min-h-11 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+            >
+              <span aria-hidden="true">📌</span>
+              <span>{isPinned ? 'Открепить' : 'Закрепить'}</span>
+            </button>
+          )}
+          {onToggleMute && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onToggleMute(item.roomId);
+                onOpenMenu(null);
+              }}
+              className="w-full min-h-11 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+            >
+              <span aria-hidden="true">{isMuted ? '🔔' : '🔇'}</span>
+              <span>{isMuted ? 'Включить звук' : 'Выключить звук'}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
 export function ChatList({
   client,
-  myUserId,
-  myDisplayName,
-  myAvatarMxc,
   savedRoom,
   chats,
   invites,
   activeRoomId,
+  chatPrefs = EMPTY_CHAT_PREFS,
   canInstallPwa = false,
   onInstallPwa,
   onSelectRoom,
   onAcceptInvite,
   onDeclineInvite,
   onOpenNewChat,
+  onOpenDrawer,
+  onTogglePin,
+  onToggleMute,
   onOpenSettings,
 }: ChatListProps) {
   const [search, setSearch] = useState('');
+  const [activeFolder, setActiveFolder] = useState<ChatFolder>('all');
   const [busyInviteId, setBusyInviteId] = useState<string | null>(null);
+  const [openMenuRoomId, setOpenMenuRoomId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenuRoomId) return;
+    const close = () => setOpenMenuRoomId(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuRoomId]);
+
+  const sortedAll = useMemo(
+    () => sortChatsWithPrefs(savedRoom, chats, chatPrefs),
+    [savedRoom, chats, chatPrefs],
+  );
+
+  const folderBadges = useMemo(
+    () => computeFolderBadges(sortedAll, chatPrefs),
+    [sortedAll, chatPrefs],
+  );
 
   const normalizedSearch = search.trim().toLowerCase();
 
-  const filteredChats = useMemo(() => {
-    if (!normalizedSearch) return chats;
-    return chats.filter(
+  const visibleItems = useMemo(() => {
+    const byFolder = filterChatsByFolder(sortedAll, activeFolder);
+    if (!normalizedSearch) return byFolder;
+    return byFolder.filter(
       (chat) =>
         chat.name.toLowerCase().includes(normalizedSearch) ||
         chat.lastMessagePreview.toLowerCase().includes(normalizedSearch),
     );
-  }, [chats, normalizedSearch]);
-
-  const showSaved =
-    savedRoom &&
-    (!normalizedSearch ||
-      savedRoom.name.toLowerCase().includes(normalizedSearch) ||
-      savedRoom.lastMessagePreview.toLowerCase().includes(normalizedSearch));
+  }, [sortedAll, activeFolder, normalizedSearch]);
 
   const handleAccept = async (roomId: string) => {
     setBusyInviteId(roomId);
@@ -92,140 +407,130 @@ export function ChatList({
     }
   };
 
-  const renderRow = (item: ChatListItem) => {
-    const isActive = item.roomId === activeRoomId;
-    return (
-      <button
-        key={item.roomId}
-        type="button"
-        onClick={() => onSelectRoom(item.roomId)}
-        data-testid={`chat-row-${item.roomId}`}
-        className={`w-full px-3 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer rounded-2xl ${
-          isActive
-            ? 'bg-accent-soft border border-accent-solid/40'
-            : 'hover:bg-surface border border-transparent'
-        }`}
-      >
-        <Avatar
-          id={item.partnerUserId || item.roomId}
-          name={item.name}
-          client={client}
-          avatarMxc={item.avatarMxc}
-          size="lg"
-          isSaved={item.isSaved}
-          isOnline={item.isOnline}
-          showPresence={item.isDirect}
-          presenceRingClass="border-sidebar"
-        />
-
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 flex items-center gap-1.5">
-              <span className="text-[15px] leading-[20px] font-semibold text-text-primary truncate">
-                {item.name}
-              </span>
-              {!item.isDirect && !item.isSaved && (
-                <span className="shrink-0 text-[11px] text-text-muted tabular-nums">
-                  · {item.memberCount}
-                </span>
-              )}
-            </div>
-            {item.lastMessageTs > 0 && (
-              <span className="shrink-0 text-[11px] leading-[14px] text-text-muted tabular-nums">
-                {formatChatTime(item.lastMessageTs)}
-              </span>
-            )}
-          </div>
-
-          <div className="mt-1 flex items-center justify-between gap-2">
-            <p
-              className={`text-[13px] leading-[18px] truncate ${
-                item.isTyping ? 'text-accent-text font-medium' : 'text-text-secondary'
-              }`}
-            >
-              {item.lastMessagePreview || 'Нет сообщений'}
-            </p>
-
-            {item.unreadCount > 0 && (
-              <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-accent-solid text-white text-[11px] leading-5 font-semibold tabular-nums text-center">
-                {item.unreadCount > 99 ? '99+' : item.unreadCount}
-              </span>
-            )}
-          </div>
-        </div>
-      </button>
-    );
-  };
-
   return (
-    <aside className="w-full md:w-[320px] shrink-0 h-full bg-sidebar md:border-r md:border-border-subtle flex flex-col overflow-hidden">
-      {/* Header */}
-      <header className="shrink-0 pt-safe px-3 border-b border-border-subtle">
-        <div className="h-14 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex items-center gap-2.5">
-            <Avatar
-              id={myUserId}
-              name={myDisplayName}
-              client={client}
-              avatarMxc={myAvatarMxc}
-              size="sm"
+    <aside className="relative w-full md:w-[320px] shrink-0 h-full bg-sidebar md:border-r md:border-border-subtle flex flex-col overflow-hidden">
+      {/* Telegram-style Header: Menu ☰ + Pill Search */}
+      <header className="shrink-0 pt-safe px-2.5 border-b border-border-subtle">
+        <div className="h-14 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenDrawer ?? onOpenSettings}
+            aria-label="Открыть меню"
+            data-testid="open-drawer-button"
+            className="shrink-0 w-11 h-11 rounded-full flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated transition-colors cursor-pointer"
+          >
+            <svg
+              className="w-5 h-5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+
+          <div className="flex-1 min-w-0 relative">
+            <svg
+              className="w-4 h-4 text-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Поиск"
+              aria-label="Поиск по списку чатов"
+              className="w-full h-10 pl-9 pr-9 rounded-full bg-surface border border-border-subtle text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted focus:border-border-focus"
             />
-            <span className="text-[18px] leading-[22px] font-bold tracking-[-0.02em] text-text-primary truncate">
-              Gaziva
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onOpenNewChat}
-              aria-label="Новый чат"
-              data-testid="new-chat-button"
-              className="min-w-11 min-h-11 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated transition-colors cursor-pointer"
-            >
-              <svg
-                className="w-5 h-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {search.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Очистить поиск"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer"
               >
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Настройки"
-              data-testid="open-settings-button"
-              className="min-w-11 min-h-11 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated transition-colors cursor-pointer"
-            >
-              <svg
-                className="w-5 h-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
-            </button>
+                <svg
+                  className="w-4 h-4"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
+      {/* Folder tabs strip (h-10) */}
+      <div
+        className="shrink-0 h-10 px-1.5 border-b border-border-subtle flex items-center justify-between gap-0.5 overflow-x-auto no-scrollbar"
+        role="tablist"
+        aria-label="Папки чатов"
+        data-testid="chat-folders-bar"
+      >
+        {FOLDERS.map((folder) => {
+          const isActive = folder.id === activeFolder;
+          const badge = folderBadges[folder.id];
+          return (
+            <button
+              key={folder.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              aria-label={folder.ariaLabel ?? folder.label}
+              onClick={() => setActiveFolder(folder.id)}
+              data-testid={`folder-tab-${folder.id}`}
+              className={`relative shrink-0 h-full px-1.5 flex items-center gap-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                isActive
+                  ? 'text-accent-text'
+                  : 'text-text-secondary hover:text-text-primary'
+              }`}
+            >
+              <span>{folder.label}</span>
+              {badge.count > 0 && (
+                <span
+                  className={`min-w-[16px] h-4 px-1 rounded-full text-[10px] leading-4 font-semibold tabular-nums text-center ${
+                    badge.allMuted
+                      ? 'bg-[#2a3044] text-[#cbd5e1]'
+                      : 'bg-accent-solid text-white'
+                  }`}
+                >
+                  {badge.count > 99 ? '99+' : badge.count}
+                </span>
+              )}
+              {isActive && (
+                <span className="absolute inset-x-1 bottom-0 h-[2.5px] rounded-full bg-accent-solid" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Android PWA Install Banner */}
       {canInstallPwa && onInstallPwa && (
-        <div className="shrink-0 mx-3 mt-3 p-3 rounded-2xl bg-accent-soft border border-accent-solid/40 flex items-center justify-between gap-2.5">
+        <div className="shrink-0 mx-3 mt-2.5 p-2.5 rounded-2xl bg-accent-soft border border-accent-solid/40 flex items-center justify-between gap-2.5">
           <div className="min-w-0">
             <p className="text-[13px] leading-[17px] font-semibold text-text-primary">
               Установить на телефон
@@ -237,46 +542,19 @@ export function ChatList({
           <button
             type="button"
             onClick={onInstallPwa}
-            className="shrink-0 min-h-11 px-3.5 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[13px] font-semibold transition-colors cursor-pointer"
+            className="shrink-0 min-h-11 px-3 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[13px] font-semibold transition-colors cursor-pointer"
           >
             Установить
           </button>
         </div>
       )}
 
-      {/* Search chats */}
-      <div className="shrink-0 px-3 pt-3 pb-2">
-        <div className="relative">
-          <svg
-            className="w-4 h-4 text-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="11" cy="11" r="8" />
-            <line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Поиск чатов…"
-            aria-label="Поиск по списку чатов"
-            className="w-full h-11 pl-10 pr-3 rounded-xl bg-surface border border-border-subtle text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted focus:border-border-focus"
-          />
-        </div>
-      </div>
-
-      {/* Scrollable list */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-safe space-y-2">
+      {/* Scrollable list with pb-20 so FAB never overlaps the last item */}
+      <div className="flex-1 min-h-0 overflow-y-auto pt-1.5 pb-20 space-y-2">
         {/* Invites section */}
-        {invites.length > 0 && (
-          <section className="px-1 pt-1 space-y-2" aria-label="Приглашения">
-            <h2 className="px-2 text-[11px] font-semibold uppercase tracking-wider text-accent-text">
+        {invites.length > 0 && activeFolder === 'all' && (
+          <section className="px-2.5 pt-1 space-y-2" aria-label="Приглашения">
+            <h2 className="px-1.5 text-[11px] font-semibold uppercase tracking-wider text-accent-text">
               Приглашения ({invites.length})
             </h2>
             {invites.map((inv) => {
@@ -328,29 +606,70 @@ export function ChatList({
           </section>
         )}
 
-        {/* Saved messages + chats */}
+        {/* Chat rows */}
         <div className="space-y-0.5">
-          {showSaved && savedRoom && renderRow(savedRoom)}
-          {filteredChats.map(renderRow)}
+          {visibleItems.map((item) => (
+            <ChatListItemRow
+              key={item.roomId}
+              client={client}
+              item={item}
+              isActive={item.roomId === activeRoomId}
+              isPinned={isRoomPinned(chatPrefs, item.roomId)}
+              isMuted={isRoomMuted(chatPrefs, item.roomId)}
+              menuOpen={openMenuRoomId === item.roomId}
+              onSelect={onSelectRoom}
+              onOpenMenu={setOpenMenuRoomId}
+              onTogglePin={onTogglePin}
+              onToggleMute={onToggleMute}
+            />
+          ))}
         </div>
 
-        {!showSaved && filteredChats.length === 0 && invites.length === 0 && (
-          <div className="py-10 px-4 text-center">
-            <p className="text-[14px] font-medium text-text-secondary">
-              {normalizedSearch ? 'Ничего не найдено' : 'Чатов пока нет'}
-            </p>
-            {!normalizedSearch && (
-              <button
-                type="button"
-                onClick={onOpenNewChat}
-                className="mt-3 min-h-11 px-4 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[14px] font-semibold cursor-pointer"
-              >
-                Начать переписку
-              </button>
-            )}
-          </div>
-        )}
+        {visibleItems.length === 0 &&
+          (invites.length === 0 || activeFolder !== 'all') && (
+            <div className="py-10 px-4 text-center">
+              <p className="text-[14px] font-medium text-text-secondary">
+                {normalizedSearch
+                  ? 'Ничего не найдено'
+                  : activeFolder === 'unread'
+                    ? 'Нет непрочитанных чатов'
+                    : 'Чатов пока нет'}
+              </p>
+              {!normalizedSearch && activeFolder === 'all' && (
+                <button
+                  type="button"
+                  onClick={onOpenNewChat}
+                  className="mt-3 min-h-11 px-4 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[14px] font-semibold cursor-pointer"
+                >
+                  Начать переписку
+                </button>
+              )}
+            </div>
+          )}
       </div>
+
+      {/* Telegram-style Pencil FAB */}
+      <button
+        type="button"
+        onClick={onOpenNewChat}
+        aria-label="Новый чат"
+        data-testid="new-chat-fab"
+        className="absolute right-4 bottom-4 z-10 w-[52px] h-[52px] rounded-full bg-accent-solid hover:bg-accent-hover active:bg-accent-active text-white shadow-lg shadow-black/45 flex items-center justify-center transition-transform hover:scale-105 cursor-pointer"
+      >
+        <svg
+          className="w-5 h-5"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+        </svg>
+      </button>
     </aside>
   );
 }
