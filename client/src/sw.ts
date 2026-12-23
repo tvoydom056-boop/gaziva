@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import { clientsClaim } from 'workbox-core';
 import { cleanupOutdatedCaches, precacheAndRoute, type PrecacheEntry } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
 
@@ -10,6 +11,11 @@ declare const self: ServiceWorkerGlobalScope & {
 interface GazivaNotificationOptions extends NotificationOptions {
   renotify?: boolean;
 }
+
+self.addEventListener('install', () => {
+  void self.skipWaiting();
+});
+clientsClaim();
 
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
