@@ -755,7 +755,7 @@ export function PreviewHarness() {
 
   return (
     <AppShell variant="workspace" topBanner={desktopMiniBar}>
-      <div className="hidden md:flex w-[320px] shrink-0 h-full">
+      <div className="hidden md:flex w-[332px] shrink-0 h-full">
         <ChatList
           myUserId="@ivan:chat.gaziva.ru"
           myDisplayName="Иван"

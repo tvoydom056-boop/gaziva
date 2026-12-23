@@ -77,8 +77,8 @@ export function ChatHeader({
   const [membersOpen, setMembersOpen] = useState(false);
 
   return (
-    <header className="relative shrink-0 pt-safe bg-sidebar/95 backdrop-blur-md border-b border-border-subtle z-20">
-      <div className="h-14 px-2 sm:px-3 flex items-center justify-between gap-1.5">
+    <header className="relative shrink-0 pt-safe bg-sidebar border-b border-border-subtle z-20">
+      <div className="h-[54px] px-2 sm:px-3.5 flex items-center justify-between gap-1.5">
         <div className="min-w-0 flex items-center gap-2">
           {showBackButton && onBack && (
             <button

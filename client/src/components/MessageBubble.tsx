@@ -1,4 +1,12 @@
-import { memo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import { createPortal } from 'react-dom';
 import type { MatrixClient } from 'matrix-js-sdk';
 import type { TranscribeState } from '../hooks/useTimeline';
 import { getGroupSenderColor } from '../lib/avatars';
@@ -13,6 +21,8 @@ import { Avatar } from './Avatar';
 import { EncryptedImage } from './EncryptedImage';
 import type { LightboxImageData } from './Lightbox';
 import { VoicePlayer } from './VoicePlayer';
+
+const EXTRA_REACTIONS = ['🔥', '😂', '🗿', '👀', '👏', '🤯'] as const;
 
 interface MessageBubbleProps {
   client?: MatrixClient | null;
@@ -36,6 +46,11 @@ interface MessageBubbleProps {
   onJumpToMessage?: (eventId: string) => void;
   onOpenLightbox?: (data: LightboxImageData) => void;
   onRequestTranscribe?: (message: TimelineMessage) => void;
+}
+
+interface MenuCoords {
+  x: number;
+  y: number;
 }
 
 function formatFileSize(bytes?: number): string {
@@ -69,16 +84,18 @@ function StatusGlyph({ status }: { status: TimelineMessage['status'] }) {
   if (status === 'sent') {
     return (
       <svg
-        className="w-3.5 h-3.5 text-bubble-out-meta"
-        viewBox="0 0 24 24"
+        className="w-3.5 h-3 text-bubble-out-meta"
+        viewBox="0 0 14 11"
         fill="none"
-        stroke="currentColor"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
         aria-label="Отправлено"
       >
-        <polyline points="20 6 9 17 4 12" />
+        <path
+          d="M1.5 5.5L5 9L12.5 1.5"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       </svg>
     );
   }
@@ -86,17 +103,25 @@ function StatusGlyph({ status }: { status: TimelineMessage['status'] }) {
   if (status === 'read') {
     return (
       <svg
-        className="w-4 h-3.5 text-bubble-out-read"
-        viewBox="0 0 28 24"
+        className="w-4 h-3 text-bubble-out-read"
+        viewBox="0 0 16 11"
         fill="none"
-        stroke="currentColor"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
         aria-label="Прочитано"
       >
-        <polyline points="18 6 7 17 2 12" />
-        <polyline points="26 6 15 17 12.5 14.5" />
+        <path
+          d="M1 5.5L4.5 9L11 1.5"
+          stroke="currentColor"
+          strokeWidth="1.65"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M5.5 5.5L9 9L15.5 1.5"
+          stroke="currentColor"
+          strokeWidth="1.65"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       </svg>
     );
   }
@@ -151,6 +176,34 @@ function HighlightedText({
   );
 }
 
+function computeSeriesCorners(
+  isOwn: boolean,
+  isFirst: boolean,
+  isLast: boolean,
+): string {
+  const classes = ['rounded-[14px]'];
+  if (isOwn) {
+    if (!isFirst) classes.push('rounded-tr-[5px]');
+    if (!isLast) classes.push('rounded-br-[5px]');
+    else classes.push('rounded-br-[4px]');
+  } else {
+    if (!isFirst) classes.push('rounded-tl-[5px]');
+    if (!isLast) classes.push('rounded-bl-[5px]');
+    else classes.push('rounded-bl-[4px]');
+  }
+  return classes.join(' ');
+}
+
+function clampMenuCoords(x: number, y: number): MenuCoords {
+  if (typeof window === 'undefined') return { x, y };
+  const menuW = 246;
+  const menuH = 290;
+  const pad = 12;
+  const clampedX = Math.max(pad, Math.min(x, window.innerWidth - menuW - pad));
+  const clampedY = Math.max(pad, Math.min(y, window.innerHeight - menuH - pad));
+  return { x: clampedX, y: clampedY };
+}
+
 export const MessageBubble = memo(function MessageBubble({
   client,
   message,
@@ -174,27 +227,73 @@ export const MessageBubble = memo(function MessageBubble({
   onOpenLightbox,
   onRequestTranscribe,
 }: MessageBubbleProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<MenuCoords | null>(null);
+  const [showMoreReactions, setShowMoreReactions] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
 
   const timeLabel = formatMessageTime(message.timestamp);
-  const topSpacing = isFirstInSeries ? 'mt-[10px]' : 'mt-[3px]';
+  const topSpacing = isFirstInSeries ? 'mt-[8px]' : 'mt-[2px]';
   const alignClass = message.isOwn ? 'items-end' : 'items-start';
   const rowJustify = message.isOwn ? 'justify-end' : 'justify-start';
-  const tailClass = isLastInSeries
-    ? message.isOwn
-      ? 'rounded-br-[4px]'
-      : 'rounded-bl-[4px]'
-    : '';
+  const cornersClass = computeSeriesCorners(
+    message.isOwn,
+    isFirstInSeries,
+    isLastInSeries,
+  );
+  const widthLimit = 'max-w-[min(85%,460px)] md:max-w-[min(72%,490px)]';
 
-  const widthLimit = 'max-w-[min(84%,460px)] md:max-w-[min(74%,520px)]';
+  const closeMenu = useCallback(() => {
+    setMenuPos(null);
+    setShowMoreReactions(false);
+  }, []);
+
+  useEffect(() => {
+    if (!menuPos) return;
+    const openedAt = performance.now();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeMenu();
+    };
+    const onScroll = () => {
+      if (performance.now() - openedAt < 150) return;
+      closeMenu();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [menuPos, closeMenu]);
+
+  const openMenuAt = (clientX: number, clientY: number) => {
+    setShowMoreReactions(false);
+    setMenuPos(clampMenuCoords(clientX, clientY));
+  };
+
+  const openMenuNearBubble = () => {
+    const rect = bubbleRef.current?.getBoundingClientRect();
+    if (!rect) {
+      openMenuAt(120, 200);
+      return;
+    }
+    const anchorX = message.isOwn ? rect.left - 20 : rect.right - 180;
+    const anchorY = rect.top - 52;
+    openMenuAt(anchorX, anchorY);
+  };
+
+  const handleContextMenu = (e: ReactMouseEvent) => {
+    if (!canAct) return;
+    e.preventDefault();
+    openMenuAt(e.clientX, e.clientY - 48);
+  };
 
   const handleTouchStart = () => {
-    if (message.isDeleted || message.isUndecryptable) return;
+    if (message.isDeleted || message.isUndecryptable || !canAct) return;
     longPressTimerRef.current = window.setTimeout(() => {
-      setMenuOpen(true);
+      openMenuNearBubble();
     }, 420);
   };
 
@@ -213,7 +312,7 @@ export const MessageBubble = memo(function MessageBubble({
     if (textToCopy && navigator.clipboard) {
       void navigator.clipboard.writeText(textToCopy).catch(() => {});
     }
-    setMenuOpen(false);
+    closeMenu();
   };
 
   const handleDownloadEncryptedFile = async () => {
@@ -244,16 +343,18 @@ export const MessageBubble = memo(function MessageBubble({
     }
   };
 
+  const canAct = Boolean(onReply || onEdit || onDelete || onToggleReaction);
+
   if (message.isDeleted || message.kind === 'deleted') {
     return (
       <div
         id={`msg-${message.id}`}
-        className={`flex ${rowJustify} ${topSpacing} px-3 ${
+        className={`flex ${rowJustify} ${topSpacing} px-3 sm:px-5 ${
           isHighlighted ? 'animate-highlight-flash' : ''
         }`}
       >
         <div
-          className={`${widthLimit} px-3.5 py-2 rounded-[18px] ${tailClass} bg-surface/65 border border-border-subtle text-text-muted italic text-[14px] leading-[20px] flex items-center gap-2`}
+          className={`${widthLimit} px-3 py-1.5 ${cornersClass} bg-bubble-in/75 text-text-muted italic text-[13.5px] leading-[19px] flex items-center gap-2`}
           data-testid="message-bubble"
           data-status="deleted"
         >
@@ -270,10 +371,10 @@ export const MessageBubble = memo(function MessageBubble({
     return (
       <div
         id={`msg-${message.id}`}
-        className={`flex ${rowJustify} ${topSpacing} px-3`}
+        className={`flex ${rowJustify} ${topSpacing} px-3 sm:px-5`}
       >
         <div
-          className={`${widthLimit} px-3.5 py-2.5 rounded-[18px] ${tailClass} bg-bubble-undecrypt border border-border-default text-text-secondary`}
+          className={`${widthLimit} px-3 py-2 ${cornersClass} bg-bubble-undecrypt border border-border-default text-text-secondary`}
           data-testid="message-bubble"
           data-status="undecryptable"
         >
@@ -318,23 +419,77 @@ export const MessageBubble = memo(function MessageBubble({
 
   const isFailed = message.isOwn && message.status === 'failed';
   const bubbleSurface = message.isOwn
-    ? 'bubble-out-surface text-bubble-out-text shadow-[0_2px_12px_rgba(0,0,0,0.28)]'
-    : 'bg-bubble-in text-text-primary border border-border-subtle/90 shadow-[0_2px_10px_rgba(0,0,0,0.22)]';
-
-  const canAct = Boolean(onReply || onEdit || onDelete || onToggleReaction);
+    ? 'bubble-out-surface text-bubble-out-text'
+    : 'bg-bubble-in text-text-primary';
+  const isImageKind = message.kind === 'image' && Boolean(message.media);
+  const isTextKind = message.kind === 'text';
   const reactions = message.reactions ?? [];
+
+  const metaInline = (
+    <span className="inline-flex items-center gap-1 ml-2.5 mt-[3px] float-right select-none">
+      {message.edited && (
+        <span
+          className={`text-[11px] leading-[14px] ${
+            message.isOwn ? 'text-bubble-out-meta/90' : 'text-text-muted'
+          }`}
+        >
+          изм.
+        </span>
+      )}
+      {isFailed && (
+        <span className="text-[11px] leading-[14px] font-medium text-danger-text">
+          Не отправлено
+        </span>
+      )}
+      <time
+        className={`text-[11px] leading-[14px] tabular-nums ${
+          message.isOwn ? 'text-bubble-out-meta' : 'text-text-muted'
+        }`}
+      >
+        {timeLabel}
+      </time>
+      {message.isOwn && <StatusGlyph status={message.status} />}
+    </span>
+  );
+
+  const metaBlock = (
+    <div className="mt-1 flex items-center justify-end gap-1 select-none">
+      {message.edited && (
+        <span
+          className={`text-[11px] leading-[14px] ${
+            message.isOwn ? 'text-bubble-out-meta/90' : 'text-text-muted'
+          }`}
+        >
+          изм.
+        </span>
+      )}
+      {isFailed && (
+        <span className="text-[11px] leading-[14px] font-medium text-danger-text">
+          Не отправлено
+        </span>
+      )}
+      <time
+        className={`text-[11px] leading-[14px] tabular-nums ${
+          message.isOwn ? 'text-bubble-out-meta' : 'text-text-muted'
+        }`}
+      >
+        {timeLabel}
+      </time>
+      {message.isOwn && <StatusGlyph status={message.status} />}
+    </div>
+  );
+
+  const allQuickEmojis = showMoreReactions
+    ? Array.from(new Set([...QUICK_REACTIONS, ...EXTRA_REACTIONS]))
+    : QUICK_REACTIONS;
 
   return (
     <div
       id={`msg-${message.id}`}
-      className={`group flex flex-col ${alignClass} ${topSpacing} px-3 rounded-xl transition-colors ${
+      className={`group flex flex-col ${alignClass} ${topSpacing} px-3 sm:px-5 transition-colors ${
         isHighlighted ? 'animate-highlight-flash' : ''
-      } ${isActiveSearchMatch ? 'ring-1 ring-accent-text/60 bg-accent-soft/20' : ''}`}
-      onContextMenu={(e) => {
-        if (!canAct) return;
-        e.preventDefault();
-        setMenuOpen((prev) => !prev);
-      }}
+      } ${isActiveSearchMatch ? 'bg-accent-soft/25' : ''}`}
+      onContextMenu={handleContextMenu}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
       onTouchMove={handleTouchEnd}
@@ -362,7 +517,7 @@ export const MessageBubble = memo(function MessageBubble({
             onClick={() => onRetry(message)}
             aria-label="Отправить повторно"
             title="Отправить повторно"
-            className="shrink-0 min-w-11 min-h-11 rounded-full bg-danger-bg border border-danger-border text-danger-text hover:bg-danger-solid hover:text-white transition-colors flex items-center justify-center cursor-pointer"
+            className="shrink-0 min-w-10 min-h-10 rounded-full bg-danger-bg border border-danger-border text-danger-text hover:bg-danger-solid hover:text-white transition-colors flex items-center justify-center cursor-pointer"
           >
             <svg
               className="w-4 h-4"
@@ -380,13 +535,13 @@ export const MessageBubble = memo(function MessageBubble({
           </button>
         )}
 
-        {/* Quick menu trigger on hover (desktop) for own messages on left */}
+        {/* Subtle hover trigger on desktop (left of own messages) */}
         {canAct && message.isOwn && (
           <button
             type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
+            onClick={openMenuNearBubble}
             aria-label="Действия с сообщением"
-            className="hidden md:flex opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0 w-8 h-8 rounded-full bg-surface/90 border border-border-subtle text-text-secondary hover:text-text-primary items-center justify-center transition-opacity cursor-pointer"
+            className="hidden md:flex opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0 w-7 h-7 rounded-full text-text-muted hover:text-text-primary hover:bg-surface-elevated items-center justify-center transition-opacity cursor-pointer"
           >
             <svg
               className="w-4 h-4"
@@ -394,20 +549,23 @@ export const MessageBubble = memo(function MessageBubble({
               fill="currentColor"
               aria-hidden="true"
             >
-              <circle cx="5" cy="12" r="1.7" />
-              <circle cx="12" cy="12" r="1.7" />
-              <circle cx="19" cy="12" r="1.7" />
+              <circle cx="5" cy="12" r="1.6" />
+              <circle cx="12" cy="12" r="1.6" />
+              <circle cx="19" cy="12" r="1.6" />
             </svg>
           </button>
         )}
 
         <div
+          ref={bubbleRef}
           onDoubleClick={() => {
             if (onReply && !message.isDeleted && !message.isUndecryptable) {
               onReply(message);
             }
           }}
-          className={`${widthLimit} px-3.5 py-2.5 rounded-[18px] ${tailClass} ${bubbleSurface} animate-msg-in`}
+          className={`${widthLimit} ${
+            isImageKind ? 'p-1' : 'px-3 py-[7px]'
+          } ${cornersClass} ${bubbleSurface} animate-msg-in`}
           data-testid="message-bubble"
           data-own={message.isOwn ? 'true' : 'false'}
           data-kind={message.kind}
@@ -416,7 +574,9 @@ export const MessageBubble = memo(function MessageBubble({
           {/* Group sender name */}
           {isGroupChat && !message.isOwn && isFirstInSeries && message.senderName && (
             <p
-              className="mb-1 text-[12px] leading-[16px] font-semibold truncate"
+              className={`mb-0.5 text-[12.5px] leading-[17px] font-semibold truncate ${
+                isImageKind ? 'px-2 pt-1' : ''
+              }`}
               style={{ color: getGroupSenderColor(message.senderId) }}
             >
               {message.senderName}
@@ -428,16 +588,18 @@ export const MessageBubble = memo(function MessageBubble({
             <button
               type="button"
               onClick={() => onJumpToMessage?.(message.replyTo!.eventId)}
-              className={`w-full mb-2 px-2.5 py-1.5 rounded-xl border-l-[3px] text-left transition-colors cursor-pointer ${
+              className={`w-full mb-1.5 px-2.5 py-1 rounded-lg border-l-[2.5px] text-left transition-colors cursor-pointer ${
+                isImageKind ? 'mx-1 w-[calc(100%-8px)]' : ''
+              } ${
                 message.isOwn
-                  ? 'bg-black/20 hover:bg-black/30 border-white/75'
-                  : 'bg-surface-elevated/85 hover:bg-surface-elevated border-accent-text'
+                  ? 'bg-black/18 hover:bg-black/26 border-[#7ec0f7]'
+                  : 'bg-surface-elevated/80 hover:bg-surface-elevated border-accent-text'
               }`}
               data-testid="reply-quote"
             >
               <p
                 className={`text-[12px] leading-[16px] font-semibold truncate ${
-                  message.isOwn ? 'text-white' : 'text-accent-text'
+                  message.isOwn ? 'text-[#8ac8fa]' : 'text-accent-text'
                 }`}
               >
                 {message.replyTo.senderName}
@@ -453,58 +615,58 @@ export const MessageBubble = memo(function MessageBubble({
           )}
 
           {/* Body by message kind */}
-          {message.kind === 'image' && message.media ? (
-            <div className="space-y-1.5">
+          {isImageKind && message.media ? (
+            <div>
               <EncryptedImage
                 client={client}
                 media={message.media}
                 caption={message.body}
                 onOpenLightbox={onOpenLightbox}
               />
-              {message.body && message.body !== message.media.filename && (
-                <p className="text-[14px] leading-[20px] whitespace-pre-wrap break-words select-text">
+              {message.body && message.body !== message.media.filename ? (
+                <div className="px-2 pt-1.5 pb-1 text-[14px] leading-[20px] whitespace-pre-wrap break-words select-text after:content-[''] after:block after:clear-both">
                   <HighlightedText
                     text={message.body}
                     query={searchQuery}
                     isOwn={message.isOwn}
                   />
-                </p>
+                  {metaInline}
+                </div>
+              ) : (
+                <div className="px-2 pb-1">{metaBlock}</div>
               )}
             </div>
           ) : message.kind === 'voice' && message.media ? (
-            <VoicePlayer
-              client={client}
-              media={message.media}
-              isOwn={message.isOwn}
-              transcript={message.transcript}
-              transcribeState={transcribeState}
-              transcribeError={transcribeError}
-              initialPlaybackRate={initialVoiceRate}
-              onRequestTranscribe={
-                onRequestTranscribe
-                  ? () => onRequestTranscribe(message)
-                  : undefined
-              }
-            />
+            <div>
+              <VoicePlayer
+                client={client}
+                media={message.media}
+                isOwn={message.isOwn}
+                transcript={message.transcript}
+                transcribeState={transcribeState}
+                transcribeError={transcribeError}
+                initialPlaybackRate={initialVoiceRate}
+                onRequestTranscribe={
+                  onRequestTranscribe
+                    ? () => onRequestTranscribe(message)
+                    : undefined
+                }
+              />
+              {metaBlock}
+            </div>
           ) : message.kind === 'file' && message.media ? (
-            <div className="space-y-1.5 min-w-[210px]">
+            <div className="min-w-[220px]">
               <button
                 type="button"
                 disabled={downloadingFile}
                 onClick={() => void handleDownloadEncryptedFile()}
-                className={`w-full p-2.5 rounded-xl flex items-center gap-3 text-left transition-colors cursor-pointer disabled:opacity-60 ${
+                className={`w-full p-2 rounded-xl flex items-center gap-2.5 text-left transition-colors cursor-pointer disabled:opacity-60 ${
                   message.isOwn
-                    ? 'bg-black/20 hover:bg-black/30'
+                    ? 'bg-black/18 hover:bg-black/28'
                     : 'bg-surface-elevated hover:bg-border-default/60'
                 }`}
               >
-                <span
-                  className={`shrink-0 w-10 h-10 rounded-xl flex items-center justify-center ${
-                    message.isOwn
-                      ? 'bg-white/20 text-white'
-                      : 'bg-accent-soft text-accent-text'
-                  }`}
-                >
+                <span className="shrink-0 w-10 h-10 rounded-full bg-accent-solid text-white flex items-center justify-center">
                   <svg
                     className="w-5 h-5"
                     viewBox="0 0 24 24"
@@ -535,53 +697,60 @@ export const MessageBubble = memo(function MessageBubble({
                 </div>
               </button>
               {fileError && (
-                <p className="text-[12px] text-danger-text">{fileError}</p>
+                <p className="mt-1 text-[12px] text-danger-text">{fileError}</p>
               )}
+              {metaBlock}
             </div>
-          ) : (
-            <p className="text-[15px] leading-[21px] font-normal whitespace-pre-wrap break-words select-text">
+          ) : isTextKind ? (
+            <div className="text-[14.5px] leading-[20.5px] font-normal whitespace-pre-wrap break-words select-text after:content-[''] after:block after:clear-both">
               <HighlightedText
                 text={message.body}
                 query={searchQuery}
                 isOwn={message.isOwn}
               />
-            </p>
+              {metaInline}
+            </div>
+          ) : (
+            metaBlock
           )}
 
-          {/* Meta row: edited + failed + time + status */}
-          <div className="mt-1 flex items-center justify-end gap-1.5">
-            {message.edited && (
-              <span
-                className={`text-[11px] leading-[14px] ${
-                  message.isOwn ? 'text-bubble-out-meta/90' : 'text-text-muted'
-                }`}
-              >
-                изм.
-              </span>
-            )}
-            {isFailed && (
-              <span className="text-[11px] leading-[14px] font-medium text-danger-text">
-                Не отправлено
-              </span>
-            )}
-            <time
-              className={`text-[11px] leading-[14px] tabular-nums ${
-                message.isOwn ? 'text-bubble-out-meta' : 'text-text-secondary'
+          {/* Reactions neatly inside bottom of bubble (like Telegram Night) */}
+          {reactions.length > 0 && (
+            <div
+              className={`mt-1.5 flex flex-wrap gap-1 ${
+                isImageKind ? 'px-1.5 pb-1' : ''
               }`}
+              data-testid="reactions-row"
             >
-              {timeLabel}
-            </time>
-            {message.isOwn && <StatusGlyph status={message.status} />}
-          </div>
+              {reactions.map((r) => (
+                <button
+                  key={r.key}
+                  type="button"
+                  onClick={() => onToggleReaction?.(message.id, r.key)}
+                  aria-pressed={r.reactedByMe}
+                  className={`h-6 px-2 rounded-full text-[12px] leading-none flex items-center gap-1 transition-colors cursor-pointer ${
+                    r.reactedByMe
+                      ? 'bg-accent-solid/35 text-white'
+                      : message.isOwn
+                        ? 'bg-black/20 hover:bg-black/30 text-bubble-out-meta'
+                        : 'bg-accent-soft/80 hover:bg-accent-soft text-accent-text'
+                  }`}
+                >
+                  <span>{r.key}</span>
+                  <span className="tabular-nums font-semibold">{r.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Quick menu trigger on hover (desktop) for incoming messages on right */}
+        {/* Subtle hover trigger on desktop (right of incoming messages) */}
         {canAct && !message.isOwn && (
           <button
             type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
+            onClick={openMenuNearBubble}
             aria-label="Действия с сообщением"
-            className="hidden md:flex opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0 w-8 h-8 rounded-full bg-surface/90 border border-border-subtle text-text-secondary hover:text-text-primary items-center justify-center transition-opacity cursor-pointer"
+            className="hidden md:flex opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0 w-7 h-7 rounded-full text-text-muted hover:text-text-primary hover:bg-surface-elevated items-center justify-center transition-opacity cursor-pointer"
           >
             <svg
               className="w-4 h-4"
@@ -589,124 +758,194 @@ export const MessageBubble = memo(function MessageBubble({
               fill="currentColor"
               aria-hidden="true"
             >
-              <circle cx="5" cy="12" r="1.7" />
-              <circle cx="12" cy="12" r="1.7" />
-              <circle cx="19" cy="12" r="1.7" />
+              <circle cx="5" cy="12" r="1.6" />
+              <circle cx="12" cy="12" r="1.6" />
+              <circle cx="19" cy="12" r="1.6" />
             </svg>
           </button>
         )}
       </div>
 
-      {/* Reactions bar under bubble */}
-      {reactions.length > 0 && (
-        <div
-          className={`mt-1 flex flex-wrap gap-1 ${
-            message.isOwn ? 'justify-end' : 'justify-start'
-          }`}
-          data-testid="reactions-row"
-        >
-          {reactions.map((r) => (
-            <button
-              key={r.key}
-              type="button"
-              onClick={() => onToggleReaction?.(message.id, r.key)}
-              aria-pressed={r.reactedByMe}
-              className={`h-7 px-2 rounded-full text-[12px] leading-none flex items-center gap-1 transition-colors cursor-pointer ${
-                r.reactedByMe
-                  ? 'bg-accent-soft border border-accent-solid text-text-primary'
-                  : 'bg-surface border border-border-subtle text-text-secondary hover:bg-surface-elevated'
-              }`}
+      {/* Telegram-style floating reaction pill + vertical context menu */}
+      {menuPos &&
+        canAct &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50"
+            onMouseDown={closeMenu}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              closeMenu();
+            }}
+          >
+            <div
+              style={{ left: menuPos.x, top: menuPos.y }}
+              className="fixed flex flex-col items-start gap-1.5 animate-pop-in"
+              onMouseDown={(e) => e.stopPropagation()}
             >
-              <span>{r.key}</span>
-              <span className="tabular-nums font-medium">{r.count}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Context menu + quick reactions */}
-      {menuOpen && canAct && (
-        <div
-          className={`mt-1.5 z-30 rounded-2xl bg-surface-elevated border border-border-default shadow-[0_12px_32px_rgba(0,0,0,0.65)] p-2 space-y-2 animate-pop-in ${
-            message.isOwn ? 'self-end' : 'self-start'
-          }`}
-          role="menu"
-        >
-          {onToggleReaction && (
-            <div className="flex items-center gap-1 pb-1.5 border-b border-border-subtle">
-              {QUICK_REACTIONS.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  onClick={() => {
-                    onToggleReaction(message.id, emoji);
-                    setMenuOpen(false);
-                  }}
-                  className="w-9 h-9 rounded-xl hover:bg-surface flex items-center justify-center text-[18px] transition-transform hover:scale-110 cursor-pointer"
-                  aria-label={`Реакция ${emoji}`}
+              {onToggleReaction && (
+                <div
+                  className="flex flex-wrap items-center gap-0.5 max-w-[272px] px-2 py-1 rounded-full bg-[#1f2c3a] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.6)]"
+                  data-testid="reaction-pill"
                 >
-                  {emoji}
-                </button>
-              ))}
-            </div>
-          )}
+                  {allQuickEmojis.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        onToggleReaction(message.id, emoji);
+                        closeMenu();
+                      }}
+                      className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-[18px] transition-transform hover:scale-115 cursor-pointer"
+                      aria-label={`Реакция ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                  {!showMoreReactions && (
+                    <button
+                      type="button"
+                      onClick={() => setShowMoreReactions(true)}
+                      aria-label="Больше реакций"
+                      className="w-7 h-7 rounded-full bg-white/8 hover:bg-white/15 text-text-secondary flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <svg
+                        className="w-3.5 h-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="6 9 12 15 18 9" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              )}
 
-          <div className="flex flex-wrap gap-1">
-            {onReply && (
-              <button
-                type="button"
-                onClick={() => {
-                  onReply(message);
-                  setMenuOpen(false);
-                }}
-                className="min-h-10 px-3 rounded-xl text-[13px] font-medium text-text-primary hover:bg-surface cursor-pointer"
+              <div
+                role="menu"
+                data-testid="message-context-menu"
+                className="w-[206px] p-1.5 rounded-xl bg-sidebar border border-white/[0.09] shadow-[0_16px_42px_rgba(0,0,0,0.68)] flex flex-col gap-0.5"
               >
-                Ответить
-              </button>
-            )}
-            {onEdit && message.isOwn && message.kind === 'text' && (
-              <button
-                type="button"
-                onClick={() => {
-                  onEdit(message);
-                  setMenuOpen(false);
-                }}
-                className="min-h-10 px-3 rounded-xl text-[13px] font-medium text-text-primary hover:bg-surface cursor-pointer"
-              >
-                Изменить
-              </button>
-            )}
-            {(message.kind === 'text' || Boolean(message.transcript?.text)) && (
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="min-h-10 px-3 rounded-xl text-[13px] font-medium text-text-primary hover:bg-surface cursor-pointer"
-              >
-                Копировать
-              </button>
-            )}
-            {onDelete && message.isOwn && (
-              <button
-                type="button"
-                onClick={() => {
-                  onDelete(message);
-                  setMenuOpen(false);
-                }}
-                className="min-h-10 px-3 rounded-xl text-[13px] font-medium text-danger-text hover:bg-danger-bg cursor-pointer"
-              >
-                Удалить
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setMenuOpen(false)}
-              className="min-h-10 px-3 rounded-xl text-[13px] text-text-secondary hover:bg-surface cursor-pointer"
-            >
-              Закрыть
-            </button>
-          </div>
-        </div>
-      )}
+                {onReply && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onReply(message);
+                      closeMenu();
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    <svg
+                      className="w-4 h-4 text-text-secondary shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="9 14 4 9 9 4" />
+                      <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+                    </svg>
+                    <span>Ответить</span>
+                  </button>
+                )}
+
+                {onEdit && message.isOwn && message.kind === 'text' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onEdit(message);
+                      closeMenu();
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    <svg
+                      className="w-4 h-4 text-text-secondary shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                    </svg>
+                    <span>Изменить</span>
+                  </button>
+                )}
+
+                {(message.kind === 'text' || Boolean(message.transcript?.text)) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleCopy}
+                    className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    <svg
+                      className="w-4 h-4 text-text-secondary shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                    <span>Копировать текст</span>
+                  </button>
+                )}
+
+                {onDelete && message.isOwn && (
+                  <>
+                    <div className="h-px bg-white/[0.06] my-1 mx-1.5" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onDelete(message);
+                        closeMenu();
+                      }}
+                      className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-danger-text hover:bg-danger-bg transition-colors cursor-pointer"
+                    >
+                      <svg
+                        className="w-4 h-4 shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                        <path d="M10 11v6" />
+                        <path d="M14 11v6" />
+                      </svg>
+                      <span>Удалить</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 });

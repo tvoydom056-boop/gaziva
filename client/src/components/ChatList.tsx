@@ -61,28 +61,54 @@ function formatChatTime(ts: number): string {
 
 function OutgoingPreviewCheck({
   status,
+  isActive = false,
 }: {
   status: ChatListItem['lastMessageStatus'];
+  isActive?: boolean;
 }) {
   if (!status) return null;
+  const checkColor = isActive ? 'text-[#c8dff5]' : 'text-accent-text';
   if (status === 'read') {
     return (
-      <span
-        className="shrink-0 text-[12px] leading-none font-semibold text-bubble-out-read"
+      <svg
+        className={`shrink-0 w-4 h-3 ${checkColor}`}
+        viewBox="0 0 16 11"
+        fill="none"
         aria-label="Прочитано"
       >
-        ✓✓
-      </span>
+        <path
+          d="M1 5.5L4.5 9L11 1.5"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M5.5 5.5L9 9L15.5 1.5"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
     );
   }
   if (status === 'sent') {
     return (
-      <span
-        className="shrink-0 text-[12px] leading-none font-semibold text-accent-text"
+      <svg
+        className={`shrink-0 w-3.5 h-3 ${checkColor}`}
+        viewBox="0 0 14 11"
+        fill="none"
         aria-label="Отправлено"
       >
-        ✓
-      </span>
+        <path
+          d="M1.5 5.5L5 9L12.5 1.5"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
     );
   }
   if (status === 'sending') {
@@ -149,7 +175,7 @@ const ChatListItemRow = memo(function ChatListItemRow({
 
   return (
     <div
-      className="relative mx-1.5"
+      className="relative"
       onContextMenu={(e) => {
         if (!canCustomize) return;
         e.preventDefault();
@@ -170,10 +196,10 @@ const ChatListItemRow = memo(function ChatListItemRow({
           }
         }}
         data-testid={`chat-row-${item.roomId}`}
-        className={`group w-full h-[68px] px-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer rounded-xl ${
+        className={`group w-full h-[62px] px-3 flex items-center gap-3 text-left transition-colors cursor-pointer ${
           isActive
-            ? 'bg-accent-soft border border-accent-solid/40'
-            : 'hover:bg-surface border border-transparent'
+            ? 'bg-bubble-out'
+            : 'hover:bg-surface-elevated'
         }`}
       >
         <Avatar
@@ -181,40 +207,67 @@ const ChatListItemRow = memo(function ChatListItemRow({
           name={item.name}
           client={client}
           avatarMxc={item.avatarMxc}
-          size="lg"
+          size="md"
           isSaved={item.isSaved}
           isOnline={item.isOnline}
           showPresence={item.isDirect}
-          presenceRingClass="border-sidebar"
+          presenceRingClass={isActive ? 'border-bubble-out' : 'border-sidebar'}
         />
 
         <div className="flex-1 min-w-0">
-          {/* Row 1: name + mute icon + time */}
+          {/* Row 1: name + mute icon + checks + time */}
           <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 flex items-center gap-1">
-              <span className="text-[15px] leading-[20px] font-semibold text-text-primary truncate">
+            <div className="min-w-0 flex items-center gap-1.5">
+              <span
+                className={`text-[14px] leading-[19px] font-semibold truncate ${
+                  isActive ? 'text-white' : 'text-text-primary'
+                }`}
+              >
                 {item.name}
               </span>
               {!item.isDirect && !item.isSaved && (
-                <span className="shrink-0 text-[11px] text-text-muted tabular-nums">
+                <span
+                  className={`shrink-0 text-[11px] tabular-nums ${
+                    isActive ? 'text-[#c8dff5]' : 'text-text-muted'
+                  }`}
+                >
                   · {item.memberCount}
                 </span>
               )}
               {isMuted && (
-                <span
-                  className="shrink-0 text-[12px] leading-none opacity-80"
+                <svg
+                  className={`shrink-0 w-3.5 h-3.5 ${
+                    isActive ? 'text-[#c8dff5]' : 'text-text-muted'
+                  }`}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                   aria-label="Без звука"
-                  title="Уведомления отключены"
                   data-testid={`muted-icon-${item.roomId}`}
                 >
-                  🔇
-                </span>
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                  <line x1="23" y1="9" x2="17" y2="15" />
+                  <line x1="17" y1="9" x2="23" y2="15" />
+                </svg>
               )}
             </div>
 
             <div className="shrink-0 flex items-center gap-1">
+              {!item.isTyping && item.lastMessageOwn && (
+                <OutgoingPreviewCheck
+                  status={item.lastMessageStatus}
+                  isActive={isActive}
+                />
+              )}
               {item.lastMessageTs > 0 && (
-                <span className="text-[11px] leading-[14px] text-text-muted tabular-nums">
+                <span
+                  className={`text-[11.5px] leading-[14px] tabular-nums ${
+                    isActive ? 'text-[#c8dff5]' : 'text-text-muted'
+                  }`}
+                >
                   {formatChatTime(item.lastMessageTs)}
                 </span>
               )}
@@ -226,7 +279,11 @@ const ChatListItemRow = memo(function ChatListItemRow({
                     onOpenMenu(menuOpen ? null : item.roomId);
                   }}
                   aria-label={`Меню чата ${item.name}`}
-                  className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 w-7 h-7 rounded-lg hover:bg-surface-elevated text-text-muted hover:text-text-primary flex items-center justify-center transition-opacity cursor-pointer"
+                  className={`opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 w-6 h-6 rounded-lg flex items-center justify-center transition-opacity cursor-pointer ${
+                    isActive
+                      ? 'text-[#c8dff5] hover:bg-white/15 hover:text-white'
+                      : 'text-text-muted hover:bg-white/10 hover:text-text-primary'
+                  }`}
                 >
                   <svg
                     className="w-3.5 h-3.5"
@@ -243,41 +300,50 @@ const ChatListItemRow = memo(function ChatListItemRow({
             </div>
           </div>
 
-          {/* Row 2: outgoing status + preview + pin + unread badge */}
-          <div className="mt-1 flex items-center justify-between gap-2">
-            <div className="min-w-0 flex items-center gap-1">
-              {!item.isTyping && item.lastMessageOwn && (
-                <OutgoingPreviewCheck status={item.lastMessageStatus} />
-              )}
-              <p
-                className={`text-[13px] leading-[18px] truncate ${
-                  item.isTyping
-                    ? 'text-accent-text font-medium'
+          {/* Row 2: preview + pin + unread badge */}
+          <div className="mt-0.5 flex items-center justify-between gap-2">
+            <p
+              className={`min-w-0 text-[13px] leading-[18px] truncate ${
+                item.isTyping
+                  ? isActive
+                    ? 'text-white font-medium'
+                    : 'text-accent-text font-medium'
+                  : isActive
+                    ? 'text-[#c8dff5]'
                     : 'text-text-secondary'
-                }`}
-              >
-                {item.lastMessagePreview || 'Нет сообщений'}
-              </p>
-            </div>
+              }`}
+            >
+              {item.lastMessagePreview || 'Нет сообщений'}
+            </p>
 
             <div className="shrink-0 flex items-center gap-1.5">
               {isPinned && !item.isSaved && (
-                <span
-                  className="text-[12px] leading-none opacity-85"
+                <svg
+                  className={`w-3.5 h-3.5 ${
+                    isActive ? 'text-[#c8dff5]' : 'text-text-muted'
+                  }`}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
                   aria-label="Закреплённый чат"
-                  title="Закреплён"
                   data-testid={`pinned-icon-${item.roomId}`}
                 >
-                  📌
-                </span>
+                  <path d="M12 17v5" />
+                  <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1z" />
+                </svg>
               )}
               {item.unreadCount > 0 && (
                 <span
                   data-testid={`unread-badge-${item.roomId}`}
                   className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] leading-5 font-semibold tabular-nums text-center ${
-                    isMuted
-                      ? 'bg-[#2a3044] text-[#cbd5e1]'
-                      : 'bg-accent-solid text-white'
+                    isActive
+                      ? 'bg-white text-bubble-out'
+                      : isMuted
+                        ? 'bg-[#3b4754] text-[#d1d8e0]'
+                        : 'bg-accent-solid text-white'
                   }`}
                 >
                   {item.unreadCount > 99 ? '99+' : item.unreadCount}
@@ -408,10 +474,10 @@ export function ChatList({
   };
 
   return (
-    <aside className="relative w-full md:w-[320px] shrink-0 h-full bg-sidebar md:border-r md:border-border-subtle flex flex-col overflow-hidden">
-      {/* Telegram-style Header: Menu ☰ + Pill Search */}
-      <header className="shrink-0 pt-safe px-2.5 border-b border-border-subtle">
-        <div className="h-14 flex items-center gap-2">
+    <aside className="relative w-full md:w-[332px] shrink-0 h-full bg-sidebar md:border-r md:border-border-subtle flex flex-col overflow-hidden">
+      {/* Telegram Night Header: Menu ☰ + Search */}
+      <header className="shrink-0 pt-safe px-2.5">
+        <div className="h-[54px] flex items-center gap-2">
           <button
             type="button"
             onClick={onOpenDrawer ?? onOpenSettings}
@@ -455,7 +521,7 @@ export function ChatList({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Поиск"
               aria-label="Поиск по списку чатов"
-              className="w-full h-10 pl-9 pr-9 rounded-full bg-surface border border-border-subtle text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted focus:border-border-focus"
+              className="w-full h-9 pl-9 pr-9 rounded-full bg-search border border-transparent text-[14px] leading-[20px] text-text-primary placeholder:text-text-muted focus:border-border-focus"
             />
             {search.length > 0 && (
               <button
@@ -550,7 +616,7 @@ export function ChatList({
       )}
 
       {/* Scrollable list with pb-20 so FAB never overlaps the last item */}
-      <div className="flex-1 min-h-0 overflow-y-auto pt-1.5 pb-20 space-y-2">
+      <div className="flex-1 min-h-0 overflow-y-auto pt-0.5 pb-20 space-y-1">
         {/* Invites section */}
         {invites.length > 0 && activeFolder === 'all' && (
           <section className="px-2.5 pt-1 space-y-2" aria-label="Приглашения">
@@ -607,7 +673,7 @@ export function ChatList({
         )}
 
         {/* Chat rows */}
-        <div className="space-y-0.5">
+        <div>
           {visibleItems.map((item) => (
             <ChatListItemRow
               key={item.roomId}

@@ -654,7 +654,7 @@ export function App() {
       <div
         className={`${
           showRightPaneOnMobile ? 'hidden md:flex' : 'flex'
-        } w-full md:w-[320px] shrink-0 h-full`}
+        } w-full md:w-[332px] shrink-0 h-full`}
       >
         <ChatList
           client={client}

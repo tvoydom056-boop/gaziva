@@ -24,11 +24,9 @@ export function AppShell({
 
   if (variant === 'workspace') {
     return (
-      <div className="w-full h-[var(--vvh,100dvh)] md:h-dvh bg-canvas md:bg-outer md:flex md:justify-center md:items-stretch overflow-hidden">
-        <div className="w-full h-full md:max-[1199px]:max-w-[1160px] min-[1200px]:max-w-[1380px] bg-canvas md:border-x md:border-border-subtle flex flex-col overflow-hidden md:shadow-[0_0_56px_rgba(0,0,0,0.65)]">
-          {topBanner}
-          <div className="flex-1 min-h-0 flex overflow-hidden">{children}</div>
-        </div>
+      <div className="w-full h-[var(--vvh,100dvh)] md:h-dvh bg-canvas flex flex-col overflow-hidden">
+        {topBanner}
+        <div className="flex-1 min-h-0 flex overflow-hidden">{children}</div>
       </div>
     );
   }

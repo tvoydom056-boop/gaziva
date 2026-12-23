@@ -13,27 +13,27 @@ const THEME_STORAGE_KEY = 'gaziva:theme';
 export const THEMES: readonly ThemeMeta[] = [
   {
     id: 'indigo',
-    label: 'Индиго',
-    swatchGradient: 'linear-gradient(135deg, #2d4fd1 0%, #4338ca 100%)',
-    accentHex: '#3b5bdb',
+    label: 'Ночной синий',
+    swatchGradient: 'linear-gradient(135deg, #2b5278 0%, #5288c1 100%)',
+    accentHex: '#5288c1',
   },
   {
     id: 'emerald',
     label: 'Изумруд',
-    swatchGradient: 'linear-gradient(135deg, #0b6e55 0%, #0d6268 100%)',
-    accentHex: '#0d7c60',
+    swatchGradient: 'linear-gradient(135deg, #175246 0%, #2b9d80 100%)',
+    accentHex: '#2b9d80',
   },
   {
     id: 'amethyst',
     label: 'Аметист',
-    swatchGradient: 'linear-gradient(135deg, #6d28d9 0%, #86198f 100%)',
-    accentHex: '#7c3aed',
+    swatchGradient: 'linear-gradient(135deg, #4a3575 0%, #7c5cc4 100%)',
+    accentHex: '#7c5cc4',
   },
   {
     id: 'sunset',
-    label: 'Закат',
-    swatchGradient: 'linear-gradient(135deg, #ad3c10 0%, #a8293b 100%)',
-    accentHex: '#c2410c',
+    label: 'Терракота',
+    swatchGradient: 'linear-gradient(135deg, #6e3528 0%, #c26243 100%)',
+    accentHex: '#c26243',
   },
 ] as const;
 

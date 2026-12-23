@@ -421,7 +421,7 @@ export function MessageInput({
 
   return (
     <div
-      className={`shrink-0 bg-sidebar/95 backdrop-blur-md border-t border-border-subtle px-3 pt-2 ${
+      className={`shrink-0 bg-sidebar border-t border-border-subtle px-2.5 sm:px-3.5 pt-1.5 ${
         isKeyboardOpen ? 'pb-safe-keyboard' : 'pb-safe'
       }`}
     >
@@ -650,11 +650,11 @@ export function MessageInput({
                     ? 'Добавить подпись…'
                     : editingMessage
                       ? 'Изменить сообщение…'
-                      : 'Сообщение…'
+                      : 'Написать сообщение…'
               }
               aria-label="Текст сообщения"
               data-testid="message-input"
-              className="w-full min-h-11 max-h-32 pl-3.5 pr-11 py-2.5 rounded-2xl bg-surface border border-border-default text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted resize-none focus:border-border-focus disabled:opacity-50"
+              className="w-full min-h-[42px] max-h-32 pl-2 pr-10 py-2.5 rounded-xl bg-transparent border border-transparent text-[15px] leading-[21px] text-text-primary placeholder:text-text-muted resize-none focus:outline-none disabled:opacity-50"
             />
 
             <button
@@ -664,13 +664,27 @@ export function MessageInput({
               aria-label="Открыть панель эмодзи"
               aria-expanded={emojiOpen}
               data-testid="emoji-toggle-button"
-              className={`absolute right-0.5 bottom-0.5 w-10 h-10 rounded-xl flex items-center justify-center text-[19px] leading-none transition-colors cursor-pointer disabled:opacity-45 ${
+              className={`absolute right-0 bottom-0.5 w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer disabled:opacity-45 ${
                 emojiOpen
-                  ? 'bg-accent-soft'
-                  : 'text-text-secondary hover:bg-surface-elevated'
+                  ? 'text-accent-text bg-accent-soft/60'
+                  : 'text-text-secondary hover:text-text-primary hover:bg-surface-elevated'
               }`}
             >
-              <span aria-hidden="true">😊</span>
+              <svg
+                className="w-5 h-5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+                <line x1="9" y1="9" x2="9.01" y2="9" />
+                <line x1="15" y1="9" x2="15.01" y2="9" />
+              </svg>
             </button>
           </div>
 
@@ -681,7 +695,7 @@ export function MessageInput({
               onClick={() => void handleStartRecording()}
               aria-label="Записать голосовое сообщение"
               data-testid="mic-button"
-              className="shrink-0 min-w-11 min-h-11 rounded-full bg-surface-elevated border border-border-default text-text-primary hover:bg-accent-solid hover:border-accent-solid hover:text-white disabled:opacity-45 transition-colors flex items-center justify-center cursor-pointer"
+              className="shrink-0 min-w-10 min-h-10 w-10 h-10 rounded-full text-text-secondary hover:text-accent-text hover:bg-surface-elevated disabled:opacity-45 transition-colors flex items-center justify-center cursor-pointer"
             >
               <svg
                 className="w-5 h-5"

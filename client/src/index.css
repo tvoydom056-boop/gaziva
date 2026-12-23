@@ -1,35 +1,36 @@
 @import "tailwindcss";
 
 @theme {
-  /* Базовые поверхности (общие для всех 4 тем) */
-  --color-outer: #06070b;
-  --color-canvas: #0b0c12;
-  --color-sidebar: #0f1119;
-  --color-surface: #151824;
-  --color-surface-elevated: #1e2233;
+  /* Базовые поверхности (Nordic Slate / Telegram Night) */
+  --color-outer: #0a1018;
+  --color-canvas: #0e1621;
+  --color-sidebar: #17212b;
+  --color-surface: #17212b;
+  --color-surface-elevated: #202b36;
+  --color-search: #242f3d;
 
   /* Пузыри (переопределяются через html[data-theme]) */
-  --color-bubble-in: #171a26;
-  --color-bubble-out: #2d4fd1;
-  --color-bubble-out-text: #f6f8fc;
-  --color-bubble-out-meta: #c8d6ff;
-  --color-bubble-out-read: #7ef0c8;
-  --color-bubble-undecrypt: #1a1724;
+  --color-bubble-in: #182533;
+  --color-bubble-out: #2b5278;
+  --color-bubble-out-text: #f5f5f5;
+  --color-bubble-out-meta: #8ab4db;
+  --color-bubble-out-read: #7ec0f7;
+  --color-bubble-undecrypt: #18222e;
 
   /* Текст */
-  --color-text-primary: #f2f4f8;
-  --color-text-secondary: #a1a8bc;
-  --color-text-muted: #7c849b;
+  --color-text-primary: #f5f5f5;
+  --color-text-secondary: #7f91a4;
+  --color-text-muted: #6c7883;
 
   /* Акценты (переопределяются через html[data-theme]) */
-  --color-accent-solid: #3b5bdb;
-  --color-accent-hover: #4768ea;
-  --color-accent-active: #2d4fd1;
-  --color-accent-text: #8aa4ff;
-  --color-accent-soft: #1d274d;
+  --color-accent-solid: #5288c1;
+  --color-accent-hover: #5e96d1;
+  --color-accent-active: #2b5278;
+  --color-accent-text: #64b5f6;
+  --color-accent-soft: #20374d;
 
   /* Статусы */
-  --color-online: #34d399;
+  --color-online: #4dcd5e;
   --color-warning-bg: #2b2110;
   --color-warning-border: #6e4e18;
   --color-warning-text: #fbbf24;
@@ -38,7 +39,7 @@
   --color-danger-solid: #dc2626;
   --color-danger-hover: #b91c1c;
   --color-danger-active: #991b1b;
-  --color-danger-text: #fca5a5;
+  --color-danger-text: #f87171;
 
   /* Звонки (одинаковы во всех темах) */
   --color-call-accept: #16a34a;
@@ -46,10 +47,10 @@
   --color-call-accept-active: #166534;
 
   /* Границы */
-  --color-border-subtle: rgba(255, 255, 255, 0.08);
-  --color-border-default: #2d3247;
-  --color-border-strong: rgba(255, 255, 255, 0.14);
-  --color-border-focus: #6c8cff;
+  --color-border-subtle: #0c131c;
+  --color-border-default: #23303e;
+  --color-border-strong: rgba(255, 255, 255, 0.1);
+  --color-border-focus: #5288c1;
 
   /* Типографика */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -58,67 +59,59 @@
 
 :root,
 html[data-theme="indigo"] {
-  --color-bubble-out: #2d4fd1;
-  --bubble-out-bg: linear-gradient(135deg, #2d4fd1 0%, #4338ca 100%);
-  --color-bubble-out-meta: #c8d6ff;
-  --color-bubble-out-read: #7ef0c8;
-  --color-accent-solid: #3b5bdb;
-  --color-accent-hover: #4a6bef;
-  --color-accent-active: #2d4fd1;
-  --color-accent-text: #8aa4ff;
-  --color-accent-soft: #1d274d;
-  --color-border-focus: #6c8cff;
-  --canvas-glow-1: rgba(59, 91, 219, 0.14);
-  --canvas-glow-2: rgba(99, 102, 241, 0.1);
-  --drawer-header-bg: linear-gradient(135deg, #1b2447, #14182a);
+  --color-bubble-out: #2b5278;
+  --bubble-out-bg: none;
+  --color-bubble-out-meta: #8ab4db;
+  --color-bubble-out-read: #7ec0f7;
+  --color-accent-solid: #5288c1;
+  --color-accent-hover: #5e96d1;
+  --color-accent-active: #2b5278;
+  --color-accent-text: #64b5f6;
+  --color-accent-soft: #20374d;
+  --color-border-focus: #5288c1;
+  --drawer-header-bg: linear-gradient(135deg, #1d2d3e, #17212b);
 }
 
 html[data-theme="emerald"] {
-  --color-bubble-out: #0b6e55;
-  --bubble-out-bg: linear-gradient(135deg, #0b6e55 0%, #0d6268 100%);
-  --color-bubble-out-meta: #c3f5e4;
-  --color-bubble-out-read: #fef08a;
-  --color-accent-solid: #0d7c60;
-  --color-accent-hover: #0f8e6e;
-  --color-accent-active: #0b6e55;
-  --color-accent-text: #34d399;
-  --color-accent-soft: #112d28;
+  --color-bubble-out: #175246;
+  --bubble-out-bg: none;
+  --color-bubble-out-meta: #8ad6c3;
+  --color-bubble-out-read: #6ee7b7;
+  --color-accent-solid: #2b9d80;
+  --color-accent-hover: #35af8f;
+  --color-accent-active: #175246;
+  --color-accent-text: #4dd8b0;
+  --color-accent-soft: #14322c;
   --color-border-focus: #34d399;
-  --canvas-glow-1: rgba(16, 185, 129, 0.14);
-  --canvas-glow-2: rgba(13, 148, 136, 0.1);
-  --drawer-header-bg: linear-gradient(135deg, #0d2f29, #121c22);
+  --drawer-header-bg: linear-gradient(135deg, #16332d, #17212b);
 }
 
 html[data-theme="amethyst"] {
-  --color-bubble-out: #6d28d9;
-  --bubble-out-bg: linear-gradient(135deg, #6d28d9 0%, #86198f 100%);
-  --color-bubble-out-meta: #e7d1ff;
-  --color-bubble-out-read: #7ef0c8;
-  --color-accent-solid: #7c3aed;
-  --color-accent-hover: #8b5cf6;
-  --color-accent-active: #6d28d9;
-  --color-accent-text: #c084fc;
-  --color-accent-soft: #261a42;
-  --color-border-focus: #c084fc;
-  --canvas-glow-1: rgba(124, 58, 237, 0.15);
-  --canvas-glow-2: rgba(192, 38, 211, 0.1);
-  --drawer-header-bg: linear-gradient(135deg, #2b1847, #171526);
+  --color-bubble-out: #4a3575;
+  --bubble-out-bg: none;
+  --color-bubble-out-meta: #c4b5fd;
+  --color-bubble-out-read: #a5b4fc;
+  --color-accent-solid: #7c5cc4;
+  --color-accent-hover: #8d6fd1;
+  --color-accent-active: #4a3575;
+  --color-accent-text: #b794f4;
+  --color-accent-soft: #282142;
+  --color-border-focus: #a78bfa;
+  --drawer-header-bg: linear-gradient(135deg, #27203d, #17212b);
 }
 
 html[data-theme="sunset"] {
-  --color-bubble-out: #ad3c10;
-  --bubble-out-bg: linear-gradient(135deg, #ad3c10 0%, #a8293b 100%);
-  --color-bubble-out-meta: #ffd8c2;
-  --color-bubble-out-read: #fef08a;
-  --color-accent-solid: #c2410c;
-  --color-accent-hover: #d84c14;
-  --color-accent-active: #ad3c10;
-  --color-accent-text: #fb923c;
-  --color-accent-soft: #331c16;
-  --color-border-focus: #fb923c;
-  --canvas-glow-1: rgba(234, 88, 12, 0.15);
-  --canvas-glow-2: rgba(225, 29, 72, 0.1);
-  --drawer-header-bg: linear-gradient(135deg, #3a1d17, #1c1620);
+  --color-bubble-out: #6e3528;
+  --bubble-out-bg: none;
+  --color-bubble-out-meta: #f0b7a8;
+  --color-bubble-out-read: #fcd34d;
+  --color-accent-solid: #c26243;
+  --color-accent-hover: #d17051;
+  --color-accent-active: #6e3528;
+  --color-accent-text: #f39c7d;
+  --color-accent-soft: #36211e;
+  --color-border-focus: #f39c7d;
+  --drawer-header-bg: linear-gradient(135deg, #33201e, #17212b);
 }
 
 @layer base {
@@ -152,14 +145,11 @@ html[data-theme="sunset"] {
   }
 }
 
-/* Атмосферный фон ленты сообщений */
+/* Спокойный фон ленты сообщений (Nordic Slate / Telegram Night) */
 .chat-canvas-bg {
   background-color: var(--color-canvas);
-  background-image:
-    radial-gradient(640px 420px at 88% 12%, var(--canvas-glow-1), transparent 72%),
-    radial-gradient(520px 380px at 14% 86%, var(--canvas-glow-2), transparent 72%),
-    radial-gradient(rgba(255, 255, 255, 0.038) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 24px 24px;
+  background-image: radial-gradient(rgba(100, 165, 225, 0.045) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
 .bubble-out-surface {

@@ -28,7 +28,16 @@ function formatDurationSeconds(ms: number): string {
   const totalSec = Math.max(0, Math.round(ms / 1000));
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatAudioSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1).replace('.', ',')} КБ`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} МБ`;
 }
 
 const PLAYBACK_RATES = [1, 1.5, 2] as const;
@@ -55,6 +64,7 @@ export function VoicePlayer({
   onRequestTranscribe,
 }: VoicePlayerProps) {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [hasPlayed, setHasPlayed] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [currentMs, setCurrentMs] = useState(0);
@@ -63,6 +73,7 @@ export function VoicePlayer({
     const idx = PLAYBACK_RATES.indexOf(initialPlaybackRate);
     return idx >= 0 ? idx : 0;
   });
+  const [transcriptVisible, setTranscriptVisible] = useState(true);
   const [transcriptExpanded, setTranscriptExpanded] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -173,6 +184,7 @@ export function VoicePlayer({
       registerActivePlayer(pauseSelf);
       audio.playbackRate = playbackRate;
       await audio.play();
+      setHasPlayed(true);
       setIsPlaying(true);
     } catch (err) {
       setLoadingAudio(false);
@@ -212,27 +224,40 @@ export function VoicePlayer({
   const progress =
     durationMs > 0 ? Math.min(1, Math.max(0, currentMs / durationMs)) : 0;
   const displayMs = isPlaying || currentMs > 0 ? currentMs : durationMs;
+  const sizeLabel = formatAudioSize(media.size);
 
   const transcriptText = transcript?.text ?? '';
-  const isLongTranscript = transcriptText.length > 160;
+  const isLongTranscript = transcriptText.length > 220;
   const visibleTranscript =
     isLongTranscript && !transcriptExpanded
-      ? `${transcriptText.slice(0, 160).trimEnd()}…`
+      ? `${transcriptText.slice(0, 220).trimEnd()}…`
       : transcriptText;
 
+  const canTranscribeBtn = Boolean(
+    transcriptText || onRequestTranscribe || transcribeState === 'loading',
+  );
+
+  const handleSttPillClick = () => {
+    if (transcribeState === 'loading') return;
+    if (transcriptText) {
+      setTranscriptVisible((v) => !v);
+      return;
+    }
+    onRequestTranscribe?.();
+  };
+
   return (
-    <div className="min-w-[252px] max-w-[320px] space-y-2" data-testid="voice-player">
+    <div
+      className="min-w-[260px] sm:min-w-[310px] max-w-[380px] space-y-2"
+      data-testid="voice-player"
+    >
       <div className="flex items-center gap-2.5">
         <button
           type="button"
           onClick={() => void handleTogglePlay()}
           disabled={loadingAudio}
           aria-label={isPlaying ? 'Пауза' : 'Воспроизвести голосовое'}
-          className={`shrink-0 w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60 ${
-            isOwn
-              ? 'bg-white/20 hover:bg-white/30 text-white'
-              : 'bg-accent-solid hover:bg-accent-hover text-white'
-          }`}
+          className="shrink-0 w-10 h-10 rounded-full bg-accent-solid hover:bg-accent-hover text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
         >
           {loadingAudio ? (
             <span className="w-4 h-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
@@ -259,61 +284,113 @@ export function VoicePlayer({
         </button>
 
         <div className="flex-1 min-w-0 space-y-1">
-          <div
-            className="h-7 flex items-center gap-[2px]"
-            role="group"
-            aria-label="Волна голосового сообщения"
-          >
-            {waveformBars.map((val, idx) => {
-              const barProgress = idx / Math.max(1, WAVEFORM_BAR_COUNT - 1);
-              const filled = barProgress <= progress && (isPlaying || currentMs > 0);
-              const heightPct = Math.max(18, Math.min(100, Math.round((val / 1024) * 100)));
-              return (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => void handleSeek(idx)}
-                  aria-label={`Перемотать к ${Math.round(barProgress * 100)}%`}
-                  className="flex-1 h-full flex items-center justify-center p-0 border-0 bg-transparent cursor-pointer group"
-                >
-                  <span
-                    className={`block w-[3px] rounded-full transition-colors ${
-                      filled
-                        ? isOwn
-                          ? 'bg-white'
-                          : 'bg-accent-text'
-                        : isOwn
-                          ? 'bg-white/40 group-hover:bg-white/70'
-                          : 'bg-text-muted/65 group-hover:bg-text-secondary'
-                    }`}
-                    style={{ height: `${heightPct}%` }}
-                  />
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-2">
+            <div
+              className="flex-1 min-w-0 h-6 flex items-center gap-[2px]"
+              role="group"
+              aria-label="Волна голосового сообщения"
+            >
+              {waveformBars.map((val, idx) => {
+                const barProgress = idx / Math.max(1, WAVEFORM_BAR_COUNT - 1);
+                const filled =
+                  barProgress <= progress && (isPlaying || currentMs > 0);
+                const heightPct = Math.max(
+                  16,
+                  Math.min(100, Math.round((val / 1024) * 100)),
+                );
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => void handleSeek(idx)}
+                    aria-label={`Перемотать к ${Math.round(barProgress * 100)}%`}
+                    className="flex-1 h-full flex items-center justify-center p-0 border-0 bg-transparent cursor-pointer group"
+                  >
+                    <span
+                      className={`block w-[2.5px] rounded-full transition-colors ${
+                        filled
+                          ? isOwn
+                            ? 'bg-bubble-out-read'
+                            : 'bg-accent-text'
+                          : isOwn
+                            ? 'bg-[#aad2f5]/38 group-hover:bg-[#aad2f5]/75'
+                            : 'bg-text-muted/60 group-hover:bg-text-secondary'
+                      }`}
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Telegram-style →A transcription button */}
+            {canTranscribeBtn && (
+              <button
+                type="button"
+                onClick={handleSttPillClick}
+                disabled={transcribeState === 'loading'}
+                aria-label={
+                  transcriptText
+                    ? transcriptVisible
+                      ? 'Скрыть расшифровку'
+                      : 'Показать расшифровку'
+                    : 'Расшифровать голосовое'
+                }
+                title={
+                  transcriptText
+                    ? transcriptVisible
+                      ? 'Скрыть расшифровку'
+                      : 'Показать расшифровку'
+                    : 'Расшифровать в текст'
+                }
+                data-testid="voice-stt-button"
+                className={`shrink-0 h-6 px-1.5 rounded-md text-[11px] leading-none font-bold tracking-tight flex items-center justify-center transition-colors cursor-pointer disabled:opacity-70 ${
+                  isOwn
+                    ? 'bg-[#64b5f6]/20 hover:bg-[#64b5f6]/32 text-[#8ac8fa]'
+                    : 'bg-accent-soft hover:bg-accent-solid/30 text-accent-text'
+                }`}
+              >
+                {transcribeState === 'loading' ? (
+                  <span className="w-3 h-3 rounded-full border-2 border-current/35 border-t-current animate-spin" />
+                ) : (
+                  '→A'
+                )}
+              </button>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <span
-              className={`text-[11px] leading-[14px] tabular-nums ${
+            <div
+              className={`flex items-center gap-1.5 text-[11.5px] leading-[15px] tabular-nums ${
                 isOwn ? 'text-bubble-out-meta' : 'text-text-secondary'
               }`}
             >
-              {formatDurationSeconds(displayMs)}
-            </span>
+              <span>
+                {formatDurationSeconds(displayMs)}
+                {sizeLabel ? `, ${sizeLabel}` : ''}
+              </span>
+              {!hasPlayed && !isPlaying && (
+                <span
+                  className="inline-block w-1.5 h-1.5 rounded-full bg-accent-text"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
 
-            <button
-              type="button"
-              onClick={handleCycleRate}
-              aria-label={`Скорость воспроизведения ${playbackRate}x`}
-              className={`px-2 py-0.5 rounded-full text-[11px] leading-[14px] font-semibold tabular-nums transition-colors cursor-pointer ${
-                isOwn
-                  ? 'bg-white/18 hover:bg-white/28 text-white'
-                  : 'bg-surface-elevated hover:bg-border-default text-accent-text'
-              }`}
-            >
-              {playbackRate}×
-            </button>
+            {(isPlaying || playbackRate !== 1) && (
+              <button
+                type="button"
+                onClick={handleCycleRate}
+                aria-label={`Скорость воспроизведения ${playbackRate}x`}
+                className={`px-1.5 py-0.5 rounded text-[11px] leading-none font-semibold tabular-nums transition-colors cursor-pointer ${
+                  isOwn
+                    ? 'bg-white/15 hover:bg-white/25 text-white'
+                    : 'bg-surface-elevated hover:bg-border-default text-accent-text'
+                }`}
+              >
+                {playbackRate}×
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -322,85 +399,67 @@ export function VoicePlayer({
         <p className="text-[12px] leading-[16px] text-danger-text">{audioError}</p>
       )}
 
-      {/* Whisper STT transcript block */}
-      <div
-        className={`pt-2 border-t ${
-          isOwn ? 'border-white/18' : 'border-border-subtle'
-        }`}
-      >
-        {transcribeState === 'loading' ? (
-          <div className="flex items-center gap-2 text-[12px] leading-[17px]">
-            <span
-              className={`w-3.5 h-3.5 rounded-full border-2 animate-spin ${
-                isOwn
-                  ? 'border-white/35 border-t-white'
-                  : 'border-accent-text/35 border-t-accent-text'
-              }`}
-            />
-            <span className={isOwn ? 'text-bubble-out-meta' : 'text-text-secondary'}>
-              Расшифровываю…
-            </span>
-          </div>
-        ) : transcriptText ? (
-          <div className="space-y-1">
-            <p
-              className={`text-[13px] leading-[18px] break-words select-text ${
-                isOwn ? 'text-bubble-out-text/95' : 'text-text-primary/95'
-              }`}
-              data-testid="voice-transcript"
-            >
-              {visibleTranscript}
-            </p>
-            {isLongTranscript && (
-              <button
-                type="button"
-                onClick={() => setTranscriptExpanded((v) => !v)}
-                className={`text-[12px] font-medium hover:underline cursor-pointer ${
-                  isOwn ? 'text-bubble-out-meta' : 'text-accent-text'
-                }`}
-              >
-                {transcriptExpanded ? 'Свернуть' : 'Развернуть'}
-              </button>
-            )}
-          </div>
-        ) : transcribeState === 'error' ? (
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] leading-[16px] text-danger-text truncate">
-              {transcribeError || 'Не удалось расшифровать'}
-            </span>
-            {onRequestTranscribe && (
-              <button
-                type="button"
-                onClick={onRequestTranscribe}
-                className={`shrink-0 text-[12px] font-semibold hover:underline cursor-pointer ${
-                  isOwn ? 'text-white' : 'text-accent-text'
-                }`}
-              >
-                Повторить
-              </button>
-            )}
-          </div>
-        ) : (
-          onRequestTranscribe && (
+      {/* Whisper STT transcript (shown neatly below subtle divider) */}
+      {transcribeState === 'loading' && (
+        <div
+          className={`pt-1.5 border-t flex items-center gap-2 text-[12px] leading-[17px] ${
+            isOwn ? 'border-white/12 text-bubble-out-meta' : 'border-white/8 text-text-secondary'
+          }`}
+        >
+          <span>Расшифровываю…</span>
+        </div>
+      )}
+
+      {transcriptText && transcriptVisible && (
+        <div
+          className={`pt-1.5 border-t space-y-1 ${
+            isOwn ? 'border-white/12' : 'border-white/8'
+          }`}
+        >
+          <p
+            className={`text-[13.5px] leading-[19px] break-words select-text ${
+              isOwn ? 'text-bubble-out-text/95' : 'text-text-primary/95'
+            }`}
+            data-testid="voice-transcript"
+          >
+            {visibleTranscript}
+          </p>
+          {isLongTranscript && (
             <button
               type="button"
-              onClick={onRequestTranscribe}
-              className={`inline-flex items-center gap-1.5 text-[12px] leading-[16px] font-medium transition-opacity hover:opacity-90 cursor-pointer ${
+              onClick={() => setTranscriptExpanded((v) => !v)}
+              className={`text-[12px] font-medium hover:underline cursor-pointer ${
                 isOwn ? 'text-bubble-out-meta' : 'text-accent-text'
               }`}
             >
-              <span
-                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${
-                  isOwn ? 'bg-white/18 text-white' : 'bg-accent-soft text-accent-text'
-                }`}
-              >
-                Аа
-              </span>
-              <span>Расшифровать</span>
+              {transcriptExpanded ? 'Свернуть' : 'Развернуть'}
             </button>
-          )
-        )}
-      </div>
+          )}
+        </div>
+      )}
+
+      {transcribeState === 'error' && (
+        <div
+          className={`pt-1.5 border-t flex items-center justify-between gap-2 ${
+            isOwn ? 'border-white/12' : 'border-white/8'
+          }`}
+        >
+          <span className="text-[12px] leading-[16px] text-danger-text truncate">
+            {transcribeError || 'Не удалось расшифровать'}
+          </span>
+          {onRequestTranscribe && (
+            <button
+              type="button"
+              onClick={onRequestTranscribe}
+              className={`shrink-0 text-[12px] font-semibold hover:underline cursor-pointer ${
+                isOwn ? 'text-white' : 'text-accent-text'
+              }`}
+            >
+              Повторить
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
