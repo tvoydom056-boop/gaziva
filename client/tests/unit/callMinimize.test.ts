@@ -24,6 +24,9 @@ function makeCall(overrides: Partial<ActiveCallView> = {}): ActiveCallView {
     endInfo: null,
     remoteStream: null,
     localStream: null,
+    remoteScreenStream: null,
+    localScreenStream: null,
+    isScreensharing: false,
     ...overrides,
   };
 }
@@ -56,6 +59,7 @@ describe('Call minimize / expand & CallMiniBar', () => {
       reject: vi.fn(),
       hangup: vi.fn(),
       toggleMic: vi.fn(async () => {}),
+      toggleScreenshare: vi.fn(async () => {}),
     };
     const self = { userId: '@me:chat.gaziva.ru', name: 'GA', avatarMxc: null };
 
@@ -152,5 +156,47 @@ describe('Call minimize / expand & CallMiniBar', () => {
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(onToggleMic).toHaveBeenCalledTimes(1);
     expect(onHangup).toHaveBeenCalledTimes(1);
+  });
+
+  it('CallMiniBar shows remote screen badge and local stop-share button', () => {
+    const onExpand = vi.fn();
+    const onStopScreenshare = vi.fn();
+    const fakeStream = { id: 'remote-ss' } as unknown as MediaStream;
+
+    act(() => {
+      root.render(
+        createElement(CallMiniBar, {
+          call: makeCall({
+            remoteScreenStream: fakeStream,
+            isScreensharing: true,
+            localScreenStream: fakeStream,
+          }),
+          previewNow: 1_083_000,
+          onExpand,
+          onToggleMic: vi.fn(),
+          onStopScreenshare,
+          onHangup: vi.fn(),
+        }),
+      );
+    });
+
+    const badge = rootEl.querySelector('[data-testid="call-minibar-remote-screen"]');
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toContain('показывает экран');
+    expect(badge?.textContent).toContain('Смотреть');
+
+    const stopBtn = rootEl.querySelector(
+      '[data-testid="call-minibar-stop-screen"]',
+    ) as HTMLButtonElement | null;
+    expect(stopBtn).not.toBeNull();
+    expect(stopBtn?.textContent).toContain('Стоп показ');
+
+    act(() => {
+      stopBtn?.click();
+      (rootEl.querySelector('[data-testid="call-minibar-expand"]') as HTMLButtonElement).click();
+    });
+
+    expect(onStopScreenshare).toHaveBeenCalledTimes(1);
+    expect(onExpand).toHaveBeenCalledTimes(1);
   });
 });

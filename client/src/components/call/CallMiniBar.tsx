@@ -1,12 +1,19 @@
 import type { ActiveCallView } from '../../hooks/useCall';
 import { useCallDuration } from '../../hooks/useCallDuration';
 import { describeCallPhase } from '../../lib/callUtils';
-import { MicIcon, MicOffIcon, PhoneIcon } from './CallIcons';
+import {
+  MicIcon,
+  MicOffIcon,
+  PhoneIcon,
+  ScreenShareIcon,
+  StopScreenShareIcon,
+} from './CallIcons';
 
 interface CallMiniBarProps {
   call: ActiveCallView;
   onExpand: () => void;
   onToggleMic: () => void;
+  onStopScreenshare?: () => void;
   onHangup: () => void;
   previewNow?: number;
 }
@@ -19,11 +26,14 @@ export function CallMiniBar({
   call,
   onExpand,
   onToggleMic,
+  onStopScreenshare,
   onHangup,
   previewNow,
 }: CallMiniBarProps) {
   const duration = useCallDuration(call.connectedAt, previewNow);
   const ended = call.phase === 'ended';
+  const hasRemoteScreen = Boolean(call.remoteScreenStream) && !ended;
+  const isLocalSharing = call.isScreensharing && !ended;
   const statusText =
     ended && call.endInfo
       ? call.endInfo.text
@@ -88,12 +98,36 @@ export function CallMiniBar({
             </span>
           </span>
 
-          <span className="hidden sm:inline shrink-0 ml-auto text-[12px] text-text-secondary">
-            Вернуться в звонок
-          </span>
+          {hasRemoteScreen ? (
+            <span
+              data-testid="call-minibar-remote-screen"
+              className="shrink-0 ml-auto inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-accent-soft border border-accent-solid/50 text-[12px] leading-[16px] font-medium text-accent-text"
+            >
+              <ScreenShareIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">показывает экран ·</span>
+              <span>Смотреть</span>
+            </span>
+          ) : (
+            <span className="hidden sm:inline shrink-0 ml-auto text-[12px] text-text-secondary">
+              Вернуться в звонок
+            </span>
+          )}
         </button>
 
         <div className="shrink-0 flex items-center gap-1.5">
+          {isLocalSharing && onStopScreenshare && (
+            <button
+              type="button"
+              onClick={onStopScreenshare}
+              data-testid="call-minibar-stop-screen"
+              aria-label="Остановить демонстрацию экрана"
+              className="h-9 px-2.5 sm:px-3 rounded-full flex items-center gap-1.5 bg-danger-bg border border-danger-border text-danger-text hover:bg-danger-solid/25 text-[12px] font-medium transition-colors cursor-pointer shrink-0"
+            >
+              <StopScreenShareIcon className="w-4 h-4 shrink-0" />
+              <span>Стоп показ</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleMic}

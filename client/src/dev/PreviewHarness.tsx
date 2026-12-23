@@ -12,8 +12,10 @@ import { Lightbox, type LightboxImageData } from '../components/Lightbox';
 import { MessageInput } from '../components/MessageInput';
 import { MessageList } from '../components/MessageList';
 import { NavigationDrawer } from '../components/NavigationDrawer';
+import { SidebarResizeHandle } from '../components/SidebarResizeHandle';
 import type { ChatPrefs } from '../lib/chatPrefs';
 import type { ActiveCallView } from '../hooks/useCall';
+import { useSidebarResize } from '../hooks/useSidebarResize';
 import type { CallPhase } from '../lib/callUtils';
 import { applyTheme, isValidTheme, type ThemeId } from '../lib/theme';
 import type { TimelineMessage } from '../lib/timelineAggregator';
@@ -61,24 +63,174 @@ function makePreviewCall(phase: CallPhase, overrides: Partial<ActiveCallView> = 
     endInfo: null,
     remoteStream: null,
     localStream: null,
+    remoteScreenStream: null,
+    localScreenStream: null,
+    isScreensharing: false,
     ...overrides,
   };
 }
 
+/**
+ * Генерирует живой MediaStream фейкового окна редактора кода через offscreen canvas,
+ * чтобы проверять ScreenShareStage и мини-превью локального экрана без второго пира.
+ */
+function useMockScreenStream(enabled: boolean): MediaStream | null {
+  const [stream, setStream] = useState<MediaStream | null>(null);
+
+  useEffect(() => {
+    if (!enabled || typeof document === 'undefined') {
+      setStream(null);
+      return;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280;
+    canvas.height = 720;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const drawFrame = (tick: number) => {
+      // Фон окна IDE
+      ctx.fillStyle = '#0d1520';
+      ctx.fillRect(0, 0, 1280, 720);
+
+      // Верхняя панель заголовка
+      ctx.fillStyle = '#15202e';
+      ctx.fillRect(0, 0, 1280, 44);
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(24, 22, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(44, 22, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#22c55e';
+      ctx.beginPath();
+      ctx.arc(64, 22, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 14px ui-monospace, Consolas, monospace';
+      ctx.fillText('gaziva / client / src / hooks / useCall.ts — Visual Studio Code', 96, 27);
+
+      // Левый сайдбар файлов
+      ctx.fillStyle = '#111b27';
+      ctx.fillRect(0, 44, 248, 676);
+      ctx.fillStyle = '#23303e';
+      ctx.fillRect(248, 44, 1, 676);
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '600 12px sans-serif';
+      ctx.fillText('EXPLORER', 20, 76);
+
+      const files = [
+        'src/components/call/',
+        '  CallScreen.tsx',
+        '  ScreenShareStage.tsx',
+        '  CallMiniBar.tsx',
+        'src/hooks/',
+        '  useCall.ts',
+        'src/lib/',
+        '  screenShare.ts',
+      ];
+      ctx.font = '14px ui-monospace, Consolas, monospace';
+      files.forEach((f, idx) => {
+        const y = 112 + idx * 30;
+        if (f.trim() === 'useCall.ts') {
+          ctx.fillStyle = '#1e3247';
+          ctx.fillRect(8, y - 20, 232, 28);
+          ctx.fillStyle = '#64b5f6';
+        } else {
+          ctx.fillStyle = f.endsWith('/') ? '#94a3b8' : '#cbd5e1';
+        }
+        ctx.fillText(f, 20, y);
+      });
+
+      // Редактор кода
+      const lines: Array<[string, string]> = [
+        ['1', 'export function useCall(client: MatrixClient | null): UseCallResult {'],
+        ['2', '  const toggleScreenshare = useCallback(async () => {'],
+        ['3', '    const call = callRef.current;'],
+        ['4', '    if (!call || call.callHasEnded() || call.state !== CallState.Connected) return;'],
+        ['5', '    const next = !call.isScreensharing();'],
+        ['6', '    const enabled = await call.setScreensharingEnabled(next, { audio: false });'],
+        ['7', '    if (next && enabled) {'],
+        ['8', '      tuneScreenTrack(call.localScreensharingStream);'],
+        ['9', '      bindScreenTrackEnded(call, call.callId, call.localScreensharingStream);'],
+        ['10', '    }'],
+        ['11', '  }, []);'],
+        ['12', '}'],
+      ];
+
+      ctx.font = '17px ui-monospace, Consolas, monospace';
+      lines.forEach(([num, code], idx) => {
+        const y = 104 + idx * 34;
+        ctx.fillStyle = '#475569';
+        ctx.fillText(num.padStart(2, ' '), 276, y);
+        ctx.fillStyle = idx === 5 ? '#7dd3fc' : idx === 7 || idx === 8 ? '#86efac' : '#e2e8f0';
+        ctx.fillText(code, 318, y);
+      });
+
+      // Нижний терминал
+      ctx.fillStyle = '#0a1018';
+      ctx.fillRect(249, 540, 1031, 180);
+      ctx.fillStyle = '#23303e';
+      ctx.fillRect(249, 540, 1031, 1);
+      ctx.fillStyle = '#4dcd5e';
+      ctx.font = '15px ui-monospace, Consolas, monospace';
+      ctx.fillText('✓ 84 tests passed (vitest)  ·  typecheck OK  ·  build ready', 278, 582);
+      ctx.fillStyle = '#64b5f6';
+      ctx.fillText(`● WebRTC E2EE screenshare live · 1280×720 · frame #${tick}`, 278, 616);
+    };
+
+    let tick = 1;
+    drawFrame(tick);
+
+    const capture = (
+      canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }
+    ).captureStream;
+    if (typeof capture !== 'function') {
+      setStream(null);
+      return;
+    }
+
+    const mediaStream = capture.call(canvas, 5);
+    setStream(mediaStream);
+
+    const timer = window.setInterval(() => {
+      tick += 1;
+      drawFrame(tick);
+    }, 300);
+
+    return () => {
+      window.clearInterval(timer);
+      mediaStream.getTracks().forEach((t) => t.stop());
+    };
+  }, [enabled]);
+
+  return stream;
+}
+
 const PREVIEW_SELF = { userId: '@ivan:chat.gaziva.ru', name: 'Иван', avatarMxc: null };
 
-function renderCallOverlay(view: string) {
-  const screen = (call: ActiveCallView, settingsOpen = false) => (
+function renderCallOverlay(view: string, mockScreenStream: MediaStream | null) {
+  const screen = (
+    call: ActiveCallView,
+    opts: { settingsOpen?: boolean; screenShareSupported?: boolean } = {},
+  ) => (
     <CallScreen
       client={null}
       call={call}
       self={PREVIEW_SELF}
       onToggleMic={() => {}}
+      onToggleScreenshare={() => {}}
       onHangup={() => {}}
       onMinimizeToChats={() => {}}
       onOpenCallChat={() => {}}
+      screenShareSupported={opts.screenShareSupported ?? true}
       previewNow={NOW}
-      initialSettingsOpen={settingsOpen}
+      initialSettingsOpen={opts.settingsOpen ?? false}
       settingsPreview={SAMPLE_CALL_SETTINGS}
     />
   );
@@ -100,7 +252,32 @@ function renderCallOverlay(view: string) {
         }),
       );
     case 'call-settings':
-      return screen(makePreviewCall('connected', { localSpeaking: true }), true);
+      return screen(makePreviewCall('connected', { localSpeaking: true }), {
+        settingsOpen: true,
+      });
+    case 'call-screenshare-remote':
+      return screen(
+        makePreviewCall('connected', {
+          remoteSpeaking: true,
+          remoteScreenStream: mockScreenStream,
+        }),
+      );
+    case 'call-screenshare-remote-mobile':
+      return screen(
+        makePreviewCall('connected', {
+          remoteSpeaking: true,
+          remoteScreenStream: mockScreenStream,
+        }),
+        { screenShareSupported: false },
+      );
+    case 'call-screenshare-local':
+      return screen(
+        makePreviewCall('connected', {
+          localSpeaking: true,
+          isScreensharing: true,
+          localScreenStream: mockScreenStream,
+        }),
+      );
     case 'call-incoming':
       return (
         <IncomingCall
@@ -583,6 +760,14 @@ export function PreviewHarness() {
   const [prefs, setPrefs] = useState<ChatPrefs>(SAMPLE_CHAT_PREFS);
   const [drawerOpen, setDrawerOpen] = useState(view === 'drawer');
   const [inviteOpen, setInviteOpen] = useState(view === 'invite-modal');
+  const sidebar = useSidebarResize();
+  const needsMockScreen =
+    view === 'call-screenshare-remote' ||
+    view === 'call-screenshare-remote-mobile' ||
+    view === 'call-screenshare-local' ||
+    view === 'call-minimized-screenshare' ||
+    view === 'call-minimized-screenshare-local';
+  const mockScreenStream = useMockScreenStream(needsMockScreen);
 
   useEffect(() => {
     const theme: ThemeId = isValidTheme(themeParam) ? themeParam : 'indigo';
@@ -741,21 +926,36 @@ export function PreviewHarness() {
     );
   }
 
-  // Default & v3 desktop overlays: workspace / chat-info / drawer / invite-modal / emoji-picker / call-minimized
-  const desktopMiniBar =
-    view === 'call-minimized' ? (
-      <CallMiniBar
-        call={makePreviewCall('connected', { remoteSpeaking: true })}
-        onExpand={() => {}}
-        onToggleMic={() => {}}
-        onHangup={() => {}}
-        previewNow={NOW}
-      />
-    ) : undefined;
+  // Default & v3 desktop overlays: workspace / chat-info / drawer / invite-modal / emoji-picker / call-minimized*
+  const isMinimizedPreview =
+    view === 'call-minimized' ||
+    view === 'call-minimized-screenshare' ||
+    view === 'call-minimized-screenshare-local';
+  const desktopMiniBar = isMinimizedPreview ? (
+    <CallMiniBar
+      call={makePreviewCall('connected', {
+        remoteSpeaking: true,
+        remoteScreenStream:
+          view === 'call-minimized-screenshare' ? mockScreenStream : null,
+        isScreensharing: view === 'call-minimized-screenshare-local',
+        localScreenStream:
+          view === 'call-minimized-screenshare-local' ? mockScreenStream : null,
+      })}
+      onExpand={() => {}}
+      onToggleMic={() => {}}
+      onStopScreenshare={() => {}}
+      onHangup={() => {}}
+      previewNow={NOW}
+    />
+  ) : undefined;
 
   return (
     <AppShell variant="workspace" topBanner={desktopMiniBar}>
-      <div className="hidden md:flex w-[332px] shrink-0 h-full">
+      <div
+        data-testid="sidebar-pane"
+        style={{ width: `${sidebar.width}px` }}
+        className="relative hidden md:flex shrink-0 h-full"
+      >
         <ChatList
           myUserId="@ivan:chat.gaziva.ru"
           myDisplayName="Иван"
@@ -765,6 +965,7 @@ export function PreviewHarness() {
           activeRoomId="!dm-petr:chat.gaziva.ru"
           chatPrefs={prefs}
           canInstallPwa={false}
+          compact={sidebar.isCompact}
           onSelectRoom={() => {}}
           onAcceptInvite={() => {}}
           onDeclineInvite={() => {}}
@@ -786,6 +987,14 @@ export function PreviewHarness() {
                 : [...p.mutedRoomIds, id],
             }))
           }
+        />
+        <SidebarResizeHandle
+          width={sidebar.width}
+          maxWidth={sidebar.maxWidth}
+          isResizing={sidebar.isResizing}
+          onPointerDown={sidebar.onPointerDown}
+          onDoubleClick={sidebar.resetWidth}
+          onStep={sidebar.stepWidth}
         />
       </div>
 
@@ -813,7 +1022,7 @@ export function PreviewHarness() {
           showBackButton={false}
           initialChatInfoOpen={view === 'chat-info'}
           initialEmojiOpen={view === 'emoji-picker'}
-          callActiveInThisRoom={view === 'call-minimized'}
+          callActiveInThisRoom={isMinimizedPreview}
         />
       </div>
 
@@ -835,7 +1044,7 @@ export function PreviewHarness() {
         previewInvites={SAMPLE_INVITE_RECORDS}
         previewCreatedCode="gzv_7k9mP2xQ"
       />
-      {renderCallOverlay(view)}
+      {renderCallOverlay(view, mockScreenStream)}
     </AppShell>
   );
 }

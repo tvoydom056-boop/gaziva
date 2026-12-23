@@ -10,6 +10,7 @@ import {
 import {
   CallErrorCode,
   CallParty,
+  CallState,
   type CallError,
 } from 'matrix-js-sdk/lib/webrtc/call';
 import { CallEventHandlerEvent } from 'matrix-js-sdk/lib/webrtc/callEventHandler';
@@ -29,6 +30,7 @@ import {
   type CallEndInfo,
   type CallPhase,
 } from '../lib/callUtils';
+import { isScreenShareSupported, tuneScreenTrack } from '../lib/screenShare';
 import { useCallPrefs } from './useCallPrefs';
 
 /** Сколько держим финальный статус перед закрытием экрана. */
@@ -55,6 +57,12 @@ export interface ActiveCallView {
   remoteStream: MediaStream | null;
   /** Отправляемый микрофонный поток звонка (для индикатора в настройках — без второго захвата) */
   localStream: MediaStream | null;
+  /** Видеопоток экрана, который показывает собеседник */
+  remoteScreenStream: MediaStream | null;
+  /** Видеопоток экрана, который показываем мы */
+  localScreenStream: MediaStream | null;
+  /** Идёт ли сейчас наша демонстрация экрана */
+  isScreensharing: boolean;
 }
 
 export interface UseCallResult {
@@ -64,6 +72,7 @@ export interface UseCallResult {
   reject: () => void;
   hangup: () => void;
   toggleMic: () => Promise<void>;
+  toggleScreenshare: () => Promise<void>;
 }
 
 interface PartnerInfo {
@@ -174,6 +183,8 @@ export function useCall(client: MatrixClient | null): UseCallResult {
   const appliedSettingsRef = useRef<string | null>(null);
   const localMeterRef = useRef<MeterSlot | null>(null);
   const remoteMeterRef = useRef<MeterSlot | null>(null);
+  const screenshareBusyRef = useRef(false);
+  const screenTrackCleanupRef = useRef<(() => void) | null>(null);
   const attachRef = useRef<
     ((call: MatrixCall, direction: CallDirectionKind, partnerId: string | null) => void) | null
   >(null);
@@ -195,6 +206,57 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     localMeterRef.current = null;
     remoteMeterRef.current = null;
   }, []);
+
+  const clearScreenTrackListener = useCallback(() => {
+    screenTrackCleanupRef.current?.();
+    screenTrackCleanupRef.current = null;
+  }, []);
+
+  /**
+   * matrix-js-sdk не слушает track.onended при нажатии системной кнопки браузера
+   * «Прекратить доступ» — закрываем эту дыру сами, чтобы у собеседника не зависал кадр.
+   */
+  const bindScreenTrackEnded = useCallback(
+    (call: MatrixCall, callId: string, stream: MediaStream | null) => {
+      clearScreenTrackListener();
+      if (!stream || typeof stream.getVideoTracks !== 'function') return;
+      const tracks = stream.getVideoTracks();
+      if (tracks.length === 0) return;
+
+      const onEnded = () => {
+        clearScreenTrackListener();
+        if (callRef.current !== call || call.callHasEnded()) return;
+        if (!call.isScreensharing()) {
+          patch(callId, { isScreensharing: false, localScreenStream: null });
+          return;
+        }
+        void call
+          .setScreensharingEnabled(false)
+          .catch(() => false)
+          .finally(() => {
+            if (callRef.current === call && !call.callHasEnded()) {
+              const active = call.isScreensharing();
+              patch(callId, {
+                isScreensharing: active,
+                localScreenStream: active
+                  ? (call.localScreensharingFeed?.stream ?? call.localScreensharingStream ?? null)
+                  : null,
+              });
+            }
+          });
+      };
+
+      for (const track of tracks) {
+        track.addEventListener?.('ended', onEnded);
+      }
+      screenTrackCleanupRef.current = () => {
+        for (const track of tracks) {
+          track.removeEventListener?.('ended', onEnded);
+        }
+      };
+    },
+    [clearScreenTrackListener, patch],
+  );
 
   const ensureMeter = useCallback(
     (
@@ -231,6 +293,8 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       detachRef.current?.();
       clearCloseTimer();
       stopMeters();
+      clearScreenTrackListener();
+      screenshareBusyRef.current = false;
       callRef.current = call;
       wasConnectedRef.current = false;
       answeredRef.current = direction === 'outgoing';
@@ -257,6 +321,9 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         endInfo: null,
         remoteStream: null,
         localStream: null,
+        remoteScreenStream: null,
+        localScreenStream: null,
+        isScreensharing: false,
       });
 
       const syncFeeds = () => {
@@ -265,6 +332,14 @@ export function useCall(client: MatrixClient | null): UseCallResult {
 
         const localFeed: CallFeed | undefined = call.localUsermediaFeed;
         const remoteFeed: CallFeed | undefined = call.remoteUsermediaFeed;
+        const localScreenFeed: CallFeed | undefined = call.localScreensharingFeed;
+        const remoteScreenFeed: CallFeed | undefined = call.remoteScreensharingFeed;
+        const isScreensharing = call.isScreensharing();
+        const localScreenStream = isScreensharing
+          ? (localScreenFeed?.stream ?? call.localScreensharingStream ?? null)
+          : null;
+        const remoteScreenStream =
+          remoteScreenFeed?.stream ?? call.remoteScreensharingStream ?? null;
 
         if (localFeed && pendingMuteRef.current !== null) {
           const wanted = pendingMuteRef.current;
@@ -297,10 +372,33 @@ export function useCall(client: MatrixClient | null): UseCallResult {
           localFeed.on(CallFeedEvent.NewStream, onLocalNewStream);
           feedCleanups.push(() => localFeed.off(CallFeedEvent.NewStream, onLocalNewStream));
         }
+        if (remoteScreenFeed) {
+          const onRemoteScreenChange = () => syncFeeds();
+          remoteScreenFeed.on(CallFeedEvent.NewStream, onRemoteScreenChange);
+          remoteScreenFeed.on(CallFeedEvent.Disposed, onRemoteScreenChange);
+          feedCleanups.push(() => {
+            remoteScreenFeed.off(CallFeedEvent.NewStream, onRemoteScreenChange);
+            remoteScreenFeed.off(CallFeedEvent.Disposed, onRemoteScreenChange);
+          });
+        }
+        if (localScreenFeed) {
+          const onLocalScreenChange = () => syncFeeds();
+          localScreenFeed.on(CallFeedEvent.NewStream, onLocalScreenChange);
+          localScreenFeed.on(CallFeedEvent.Disposed, onLocalScreenChange);
+          feedCleanups.push(() => {
+            localScreenFeed.off(CallFeedEvent.NewStream, onLocalScreenChange);
+            localScreenFeed.off(CallFeedEvent.Disposed, onLocalScreenChange);
+          });
+        }
+
+        bindScreenTrackEnded(call, callId, localScreenStream);
 
         patch(callId, {
           remoteStream: remoteFeed?.stream ?? null,
           localStream: localFeed?.stream ?? null,
+          remoteScreenStream,
+          localScreenStream,
+          isScreensharing,
           remoteMicMuted: remoteFeed?.isAudioMuted() ?? false,
           micMuted: call.isMicrophoneMuted() || pendingMuteRef.current === true,
         });
@@ -323,6 +421,8 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         );
         detach();
         stopMeters();
+        clearScreenTrackListener();
+        screenshareBusyRef.current = false;
         pendingMuteRef.current = null;
         if (callRef.current === call) callRef.current = null;
         closeIncomingCallNotification();
@@ -341,6 +441,9 @@ export function useCall(client: MatrixClient | null): UseCallResult {
           remoteSpeaking: false,
           remoteStream: null,
           localStream: null,
+          remoteScreenStream: null,
+          localScreenStream: null,
+          isScreensharing: false,
         });
         clearCloseTimer();
         clearTimerRef.current = window.setTimeout(
@@ -390,6 +493,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         call.off(CallEvent.FeedsChanged, syncFeeds);
         call.off(CallEvent.Replaced, onReplaced);
         for (const cleanup of feedCleanups.splice(0)) cleanup();
+        clearScreenTrackListener();
         if (detachRef.current === detach) detachRef.current = null;
       }
       detachRef.current = detach;
@@ -398,7 +502,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       // Звонок мог завершиться ещё до подписки (например, сразу после initWithInvite)
       if (call.callHasEnded()) finalize();
     },
-    [client, clearCloseTimer, ensureMeter, patch, stopMeters],
+    [bindScreenTrackEnded, clearCloseTimer, clearScreenTrackListener, client, ensureMeter, patch, stopMeters],
   );
 
   useEffect(() => {
@@ -463,14 +567,16 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       onUnload();
       detachRef.current?.();
       stopMeters();
+      clearScreenTrackListener();
       clearCloseTimer();
       callRef.current = null;
       pendingMuteRef.current = null;
       startingRef.current = false;
+      screenshareBusyRef.current = false;
       setActiveCall(null);
       closeIncomingCallNotification();
     };
-  }, [client, clearCloseTimer, stopMeters]);
+  }, [client, clearCloseTimer, clearScreenTrackListener, stopMeters]);
 
   const startCall = useCallback(
     async (roomId: string, partnerUserId: string) => {
@@ -501,6 +607,9 @@ export function useCall(client: MatrixClient | null): UseCallResult {
             endInfo: { text: 'Браузер не поддерживает звонки', tone: 'danger' },
             remoteStream: null,
             localStream: null,
+            remoteScreenStream: null,
+            localScreenStream: null,
+            isScreensharing: false,
           });
           clearCloseTimer();
           clearTimerRef.current = window.setTimeout(() => {
@@ -608,5 +717,48 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     }
   }, [patch]);
 
-  return { activeCall, startCall, answer, reject, hangup, toggleMic };
+  const toggleScreenshare = useCallback(async () => {
+    const call = callRef.current;
+    if (!call || call.callHasEnded() || call.state !== CallState.Connected) return;
+    if (screenshareBusyRef.current) return;
+
+    const next = !call.isScreensharing();
+    if (next && !isScreenShareSupported()) return;
+
+    const callId = call.callId;
+    screenshareBusyRef.current = true;
+    try {
+      const enabled = await call.setScreensharingEnabled(next, { audio: false });
+      if (callRef.current !== call || call.callHasEnded()) return;
+      if (next && enabled) {
+        const stream = call.localScreensharingFeed?.stream ?? call.localScreensharingStream ?? null;
+        tuneScreenTrack(stream);
+        bindScreenTrackEnded(call, callId, stream);
+      } else if (!next) {
+        clearScreenTrackListener();
+      }
+      const active = call.isScreensharing();
+      const localScreenStream = active
+        ? (call.localScreensharingFeed?.stream ?? call.localScreensharingStream ?? null)
+        : null;
+      patch(callId, {
+        isScreensharing: active,
+        localScreenStream,
+      });
+    } catch {
+      if (callRef.current === call && !call.callHasEnded()) {
+        const active = call.isScreensharing();
+        patch(callId, {
+          isScreensharing: active,
+          localScreenStream: active
+            ? (call.localScreensharingFeed?.stream ?? call.localScreensharingStream ?? null)
+            : null,
+        });
+      }
+    } finally {
+      screenshareBusyRef.current = false;
+    }
+  }, [bindScreenTrackEnded, clearScreenTrackListener, patch]);
+
+  return { activeCall, startCall, answer, reject, hangup, toggleMic, toggleScreenshare };
 }

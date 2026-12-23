@@ -3,6 +3,7 @@ import type { MatrixClient } from 'matrix-js-sdk';
 import type { ActiveCallView } from '../../hooks/useCall';
 import { useCallDuration } from '../../hooks/useCallDuration';
 import { describeCallPhase } from '../../lib/callUtils';
+import { isScreenShareSupported } from '../../lib/screenShare';
 import { Avatar } from '../Avatar';
 import { CallSettingsModal, type CallSettingsPreview } from './CallSettingsModal';
 import {
@@ -12,7 +13,10 @@ import {
   MicIcon,
   MicOffIcon,
   PhoneIcon,
+  ScreenShareIcon,
+  StopScreenShareIcon,
 } from './CallIcons';
+import { ScreenShareStage } from './ScreenShareStage';
 
 export interface CallSelfInfo {
   userId: string;
@@ -26,11 +30,14 @@ interface CallScreenProps {
   call: ActiveCallView;
   self: CallSelfInfo;
   onToggleMic: () => void;
+  onToggleScreenshare?: () => void;
   onHangup: () => void;
   /** Свернуть звонок и вернуться к списку чатов / прежнему экрану (разговор продолжается) */
   onMinimizeToChats?: () => void;
   /** Свернуть звонок и открыть чат именно с собеседником звонка (разговор продолжается) */
   onOpenCallChat?: () => void;
+  /** Переопределение проверки поддержки показа экрана (для превью и тестов) */
+  screenShareSupported?: boolean;
   partnerPreviewAvatarUrl?: string | null;
   /** Для dev-превью: зафиксированное время разговора */
   previewNow?: number;
@@ -57,6 +64,37 @@ export function RingingAvatar({ children, ringing }: { children: ReactNode; ring
   );
 }
 
+function LocalScreenPreview({ stream }: { stream: MediaStream }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    void video.play().catch(() => {});
+  }, [stream]);
+
+  return (
+    <>
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        data-testid="call-local-screen-preview"
+        aria-hidden="true"
+        className="absolute inset-0 w-full h-full object-cover opacity-60 pointer-events-none"
+      />
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/25 to-black/45 pointer-events-none"
+      />
+    </>
+  );
+}
+
 function CallTile({
   testId,
   avatarId,
@@ -69,6 +107,9 @@ function CallTile({
   micMuted,
   ringing,
   dimmed,
+  compact = false,
+  screenPreviewStream = null,
+  screenBadge,
 }: {
   testId: string;
   avatarId: string;
@@ -81,19 +122,42 @@ function CallTile({
   micMuted: boolean;
   ringing: boolean;
   dimmed: boolean;
+  compact?: boolean;
+  screenPreviewStream?: MediaStream | null;
+  screenBadge?: string;
 }) {
   const highlighted = speaking && !micMuted && !ringing;
+  const sizeClass = compact
+    ? 'flex-1 h-[96px] pb-5 md:flex-none md:w-[168px] md:h-[108px] md:pb-5'
+    : 'flex-1 min-h-0 w-full md:max-w-[520px] md:h-full md:max-h-[400px] md:min-h-[240px]';
+
   return (
     <div
       data-testid={testId}
       data-speaking={highlighted ? 'true' : 'false'}
       aria-label={micMuted ? `${label}, микрофон выключен` : label}
       role="group"
-      className={`relative overflow-hidden rounded-2xl bg-surface border-2 flex items-center justify-center transition-[border-color] duration-150 ease-out flex-1 min-h-0 w-full md:max-w-[520px] md:h-full md:max-h-[400px] md:min-h-[240px] ${
+      className={`relative overflow-hidden rounded-2xl bg-surface border-2 flex items-center justify-center transition-[border-color] duration-150 ease-out ${sizeClass} ${
         highlighted ? 'border-online' : 'border-transparent'
       }`}
     >
-      <div className={`transition-opacity duration-150 ${dimmed ? 'opacity-50' : 'opacity-100'}`}>
+      {screenPreviewStream && <LocalScreenPreview stream={screenPreviewStream} />}
+
+      {screenBadge && !compact && (
+        <div
+          data-testid="call-local-screen-badge"
+          className="absolute top-3 left-3 h-7 px-2.5 rounded-full bg-black/60 backdrop-blur-sm border border-accent-solid/50 flex items-center gap-1.5 max-w-[calc(100%-24px)]"
+        >
+          <ScreenShareIcon className="w-3.5 h-3.5 text-accent-text shrink-0" />
+          <span className="text-[12px] leading-[16px] font-medium text-text-primary truncate">
+            {screenBadge}
+          </span>
+        </div>
+      )}
+
+      <div
+        className={`relative z-10 transition-opacity duration-150 ${dimmed ? 'opacity-50' : 'opacity-100'}`}
+      >
         <RingingAvatar ringing={ringing}>
           <Avatar
             id={avatarId}
@@ -101,13 +165,28 @@ function CallTile({
             client={client}
             avatarMxc={avatarMxc}
             previewAvatarUrl={previewAvatarUrl}
-            size="call"
+            size={compact ? 'md' : 'call'}
           />
         </RingingAvatar>
       </div>
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 h-7 px-2.5 rounded-full bg-black/55 backdrop-blur-sm flex items-center gap-1.5 max-w-[calc(100%-24px)]">
-        {micMuted && <MicOffIcon className="shrink-0 w-3.5 h-3.5 text-danger-text" strokeWidth={2.2} />}
-        <span className="text-[13px] leading-[16px] font-medium text-text-primary truncate">{label}</span>
+      <div
+        className={`absolute z-10 left-1/2 -translate-x-1/2 rounded-full bg-black/55 backdrop-blur-sm flex items-center gap-1.5 max-w-[calc(100%-16px)] ${
+          compact ? 'bottom-2 h-6 px-2' : 'bottom-3 h-7 px-2.5'
+        }`}
+      >
+        {micMuted && (
+          <MicOffIcon
+            className={`shrink-0 text-danger-text ${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'}`}
+            strokeWidth={2.2}
+          />
+        )}
+        <span
+          className={`font-medium text-text-primary truncate ${
+            compact ? 'text-[12px] leading-[15px]' : 'text-[13px] leading-[16px]'
+          }`}
+        >
+          {label}
+        </span>
       </div>
     </div>
   );
@@ -135,7 +214,7 @@ function BarButton({
   disabled?: boolean;
 }) {
   return (
-    <div className="w-[72px] flex flex-col items-center gap-1.5">
+    <div className="w-[74px] flex flex-col items-center gap-1.5">
       <button
         ref={buttonRef}
         type="button"
@@ -148,7 +227,7 @@ function BarButton({
       >
         {children}
       </button>
-      <span aria-hidden="true" className="text-[12px] leading-[16px] text-text-secondary">
+      <span aria-hidden="true" className="text-[12px] leading-[16px] text-text-secondary whitespace-nowrap">
         {label}
       </span>
     </div>
@@ -162,9 +241,11 @@ export function CallScreen({
   call,
   self,
   onToggleMic,
+  onToggleScreenshare,
   onHangup,
   onMinimizeToChats,
   onOpenCallChat,
+  screenShareSupported,
   partnerPreviewAvatarUrl,
   previewNow,
   initialSettingsOpen = false,
@@ -176,6 +257,10 @@ export function CallScreen({
   const hangupBtnRef = useRef<HTMLButtonElement | null>(null);
   const duration = useCallDuration(call.connectedAt, previewNow);
   const ended = call.phase === 'ended';
+  const canShareScreen =
+    (screenShareSupported ?? isScreenShareSupported()) && Boolean(onToggleScreenshare);
+  const hasRemoteScreen = Boolean(call.remoteScreenStream) && !ended;
+  const isLocalSharing = call.isScreensharing && !ended;
 
   // Фокус на контейнер диалога, чтобы случайный Enter/Space не сбросил звонок
   useEffect(() => {
@@ -243,34 +328,96 @@ export function CallScreen({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 flex flex-col gap-2 px-3 pt-2 md:flex-row md:items-center md:justify-center md:gap-4 md:px-6">
-        <CallTile
-          testId="call-tile-partner"
-          avatarId={call.partnerUserId || call.roomId}
-          name={call.partnerName}
-          label={call.partnerName}
-          client={client}
-          avatarMxc={call.partnerAvatarMxc}
-          previewAvatarUrl={partnerPreviewAvatarUrl}
-          speaking={call.remoteSpeaking}
-          micMuted={call.remoteMicMuted && call.phase === 'connected'}
-          ringing={ringing}
-          dimmed={call.phase === 'reconnecting'}
-        />
-        <CallTile
-          testId="call-tile-self"
-          avatarId={self.userId}
-          name={self.name}
-          label="Вы"
-          client={client}
-          avatarMxc={self.avatarMxc}
-          previewAvatarUrl={self.previewAvatarUrl}
-          speaking={call.localSpeaking}
-          micMuted={call.micMuted}
-          ringing={false}
-          dimmed={false}
-        />
-      </div>
+      {isLocalSharing && onToggleScreenshare && (
+        <div className="shrink-0 flex justify-center px-3 pt-1">
+          <div
+            data-testid="call-sharing-banner"
+            className="h-8 pl-3 pr-1.5 rounded-full bg-accent-soft/85 border border-accent-solid/50 flex items-center gap-2 text-[13px] leading-[18px]"
+          >
+            <ScreenShareIcon className="w-4 h-4 text-accent-text shrink-0" />
+            <span className="text-text-primary font-medium">Идёт показ экрана</span>
+            <button
+              type="button"
+              onClick={onToggleScreenshare}
+              data-testid="call-stop-screenshare-banner"
+              className="h-6 px-2.5 rounded-full bg-danger-bg/90 hover:bg-danger-solid/30 border border-danger-border text-danger-text text-[12px] font-medium transition-colors cursor-pointer"
+            >
+              Остановить
+            </button>
+          </div>
+        </div>
+      )}
+
+      {hasRemoteScreen && call.remoteScreenStream ? (
+        <div className="flex-1 min-h-0 flex flex-col gap-2.5 px-3 pt-2 md:flex-row md:items-stretch md:gap-4 md:px-6">
+          <ScreenShareStage
+            stream={call.remoteScreenStream}
+            sharerName={call.partnerName}
+          />
+          <div className="shrink-0 flex flex-row gap-2 md:flex-col md:justify-center md:gap-3">
+            <CallTile
+              compact
+              testId="call-tile-partner"
+              avatarId={call.partnerUserId || call.roomId}
+              name={call.partnerName}
+              label={call.partnerName}
+              client={client}
+              avatarMxc={call.partnerAvatarMxc}
+              previewAvatarUrl={partnerPreviewAvatarUrl}
+              speaking={call.remoteSpeaking}
+              micMuted={call.remoteMicMuted && call.phase === 'connected'}
+              ringing={ringing}
+              dimmed={call.phase === 'reconnecting'}
+            />
+            <CallTile
+              compact
+              testId="call-tile-self"
+              avatarId={self.userId}
+              name={self.name}
+              label="Вы"
+              client={client}
+              avatarMxc={self.avatarMxc}
+              previewAvatarUrl={self.previewAvatarUrl}
+              speaking={call.localSpeaking}
+              micMuted={call.micMuted}
+              ringing={false}
+              dimmed={false}
+              screenPreviewStream={isLocalSharing ? call.localScreenStream : null}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 flex flex-col gap-2 px-3 pt-2 md:flex-row md:items-center md:justify-center md:gap-4 md:px-6">
+          <CallTile
+            testId="call-tile-partner"
+            avatarId={call.partnerUserId || call.roomId}
+            name={call.partnerName}
+            label={call.partnerName}
+            client={client}
+            avatarMxc={call.partnerAvatarMxc}
+            previewAvatarUrl={partnerPreviewAvatarUrl}
+            speaking={call.remoteSpeaking}
+            micMuted={call.remoteMicMuted && call.phase === 'connected'}
+            ringing={ringing}
+            dimmed={call.phase === 'reconnecting'}
+          />
+          <CallTile
+            testId="call-tile-self"
+            avatarId={self.userId}
+            name={self.name}
+            label="Вы"
+            client={client}
+            avatarMxc={self.avatarMxc}
+            previewAvatarUrl={self.previewAvatarUrl}
+            speaking={call.localSpeaking}
+            micMuted={call.micMuted}
+            ringing={false}
+            dimmed={false}
+            screenPreviewStream={isLocalSharing ? call.localScreenStream : null}
+            screenBadge={isLocalSharing ? 'Вы показываете экран' : undefined}
+          />
+        </div>
+      )}
 
       <div className="shrink-0 pt-4 call-bar-pb flex justify-center gap-3 sm:gap-6 md:gap-8">
         {onOpenCallChat && (
@@ -300,6 +447,26 @@ export function CallScreen({
         >
           {call.micMuted ? <MicOffIcon /> : <MicIcon />}
         </BarButton>
+
+        {canShareScreen && onToggleScreenshare && (
+          <BarButton
+            testId="call-screenshare-button"
+            label={isLocalSharing ? 'Стоп показ' : 'Экран'}
+            ariaLabel={
+              isLocalSharing ? 'Остановить демонстрацию экрана' : 'Показать экран'
+            }
+            onClick={onToggleScreenshare}
+            disabled={call.phase !== 'connected'}
+            className={
+              isLocalSharing
+                ? 'bg-accent-soft text-accent-text border-accent-solid hover:bg-accent-soft/80'
+                : NEUTRAL_BTN
+            }
+            extra={{ 'aria-pressed': isLocalSharing }}
+          >
+            {isLocalSharing ? <StopScreenShareIcon /> : <ScreenShareIcon />}
+          </BarButton>
+        )}
 
         <BarButton
           testId="call-settings-button"

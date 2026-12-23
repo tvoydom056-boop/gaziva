@@ -181,7 +181,10 @@ export function MessageInput({
     if (!el) return;
     el.style.height = 'auto';
     const maxHeight = 128;
-    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+    const borderY = Math.max(0, el.offsetHeight - el.clientHeight);
+    const needed = el.scrollHeight + borderY;
+    el.style.height = `${Math.min(needed, maxHeight)}px`;
+    el.style.overflowY = needed > maxHeight ? 'auto' : 'hidden';
   }, []);
 
   useEffect(() => {
@@ -654,7 +657,7 @@ export function MessageInput({
               }
               aria-label="Текст сообщения"
               data-testid="message-input"
-              className="w-full min-h-[42px] max-h-32 pl-2 pr-10 py-2.5 rounded-xl bg-transparent border border-transparent text-[15px] leading-[21px] text-text-primary placeholder:text-text-muted resize-none focus:outline-none disabled:opacity-50"
+              className="w-full min-h-[42px] max-h-32 overflow-y-hidden pl-2 pr-10 py-2.5 rounded-xl bg-transparent border border-transparent text-[15px] leading-[21px] text-text-primary placeholder:text-text-muted resize-none focus:outline-none disabled:opacity-50"
             />
 
             <button

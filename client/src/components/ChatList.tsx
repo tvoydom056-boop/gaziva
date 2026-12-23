@@ -35,6 +35,8 @@ interface ChatListProps {
   onToggleMute?: (roomId: string) => void;
   /** Backwards-compatible fallback if drawer is not provided */
   onOpenSettings?: () => void;
+  /** Компактный режим (только аватарки) при сужении сайдбара на десктопе */
+  compact?: boolean;
 }
 
 const FOLDERS: ReadonlyArray<{ id: ChatFolder; label: string; ariaLabel?: string }> = [
@@ -142,6 +144,7 @@ interface ChatListItemRowProps {
   onOpenMenu: (roomId: string | null) => void;
   onTogglePin?: (roomId: string) => void;
   onToggleMute?: (roomId: string) => void;
+  compact?: boolean;
 }
 
 const ChatListItemRow = memo(function ChatListItemRow({
@@ -155,9 +158,60 @@ const ChatListItemRow = memo(function ChatListItemRow({
   onOpenMenu,
   onTogglePin,
   onToggleMute,
+  compact = false,
 }: ChatListItemRowProps) {
   const longPressRef = useRef<number | null>(null);
   const canCustomize = !item.isSaved && Boolean(onTogglePin || onToggleMute);
+
+  if (compact) {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        title={item.name}
+        aria-label={item.name}
+        onClick={() => onSelect(item.roomId)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelect(item.roomId);
+          }
+        }}
+        data-testid={`chat-row-${item.roomId}`}
+        className={`w-full h-[62px] flex items-center justify-center transition-colors cursor-pointer ${
+          isActive ? 'bg-bubble-out' : 'hover:bg-surface-elevated'
+        }`}
+      >
+        <div className="relative">
+          <Avatar
+            id={item.partnerUserId || item.roomId}
+            name={item.name}
+            client={client}
+            avatarMxc={item.avatarMxc}
+            size="md"
+            isSaved={item.isSaved}
+            isOnline={item.isOnline}
+            showPresence={item.isDirect}
+            presenceRingClass={isActive ? 'border-bubble-out' : 'border-sidebar'}
+          />
+          {item.unreadCount > 0 && (
+            <span
+              data-testid={`unread-badge-${item.roomId}`}
+              className={`absolute -top-1 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] leading-[14px] font-semibold tabular-nums text-center border-2 ${
+                isActive
+                  ? 'bg-white text-bubble-out border-bubble-out'
+                  : isMuted
+                    ? 'bg-[#3b4754] text-[#d1d8e0] border-sidebar'
+                    : 'bg-accent-solid text-white border-sidebar'
+              }`}
+            >
+              {item.unreadCount > 99 ? '99+' : item.unreadCount}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const handleTouchStart = () => {
     if (!canCustomize) return;
@@ -413,6 +467,7 @@ export function ChatList({
   onTogglePin,
   onToggleMute,
   onOpenSettings,
+  compact = false,
 }: ChatListProps) {
   const [search, setSearch] = useState('');
   const [activeFolder, setActiveFolder] = useState<ChatFolder>('all');
@@ -474,10 +529,15 @@ export function ChatList({
   };
 
   return (
-    <aside className="relative w-full md:w-[332px] shrink-0 h-full bg-sidebar md:border-r md:border-border-subtle flex flex-col overflow-hidden">
+    <aside
+      data-compact={compact ? 'true' : 'false'}
+      className="relative w-full h-full bg-sidebar md:border-r md:border-border-subtle flex flex-col overflow-hidden"
+    >
       {/* Telegram Night Header: Menu ☰ + Search */}
-      <header className="shrink-0 pt-safe px-2.5">
-        <div className="h-[54px] flex items-center gap-2">
+      <header className={`shrink-0 pt-safe ${compact ? 'px-0' : 'px-2.5'}`}>
+        <div
+          className={`h-[54px] flex items-center ${compact ? 'justify-center' : 'gap-2'}`}
+        >
           <button
             type="button"
             onClick={onOpenDrawer ?? onOpenSettings}
@@ -501,101 +561,105 @@ export function ChatList({
             </svg>
           </button>
 
-          <div className="flex-1 min-w-0 relative">
-            <svg
-              className="w-4 h-4 text-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="11" cy="11" r="8" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Поиск"
-              aria-label="Поиск по списку чатов"
-              className="w-full h-9 pl-9 pr-9 rounded-full bg-search border border-transparent text-[14px] leading-[20px] text-text-primary placeholder:text-text-muted focus:border-border-focus"
-            />
-            {search.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                aria-label="Очистить поиск"
-                className="absolute right-0.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer"
+          {!compact && (
+            <div className="flex-1 min-w-0 relative">
+              <svg
+                className="w-4 h-4 text-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
               >
-                <svg
-                  className="w-4 h-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Поиск"
+                aria-label="Поиск по списку чатов"
+                className="w-full h-9 pl-9 pr-9 rounded-full bg-search border border-transparent text-[14px] leading-[20px] text-text-primary placeholder:text-text-muted focus:border-border-focus"
+              />
+              {search.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Очистить поиск"
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full flex items-center justify-center text-text-muted hover:text-text-primary cursor-pointer"
                 >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            )}
-          </div>
+                  <svg
+                    className="w-4 h-4"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
       {/* Folder tabs strip (h-10) */}
-      <div
-        className="shrink-0 h-10 px-1.5 border-b border-border-subtle flex items-center justify-between gap-0.5 overflow-x-auto no-scrollbar"
-        role="tablist"
-        aria-label="Папки чатов"
-        data-testid="chat-folders-bar"
-      >
-        {FOLDERS.map((folder) => {
-          const isActive = folder.id === activeFolder;
-          const badge = folderBadges[folder.id];
-          return (
-            <button
-              key={folder.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              aria-label={folder.ariaLabel ?? folder.label}
-              onClick={() => setActiveFolder(folder.id)}
-              data-testid={`folder-tab-${folder.id}`}
-              className={`relative shrink-0 h-full px-1.5 flex items-center gap-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                isActive
-                  ? 'text-accent-text'
-                  : 'text-text-secondary hover:text-text-primary'
-              }`}
-            >
-              <span>{folder.label}</span>
-              {badge.count > 0 && (
-                <span
-                  className={`min-w-[16px] h-4 px-1 rounded-full text-[10px] leading-4 font-semibold tabular-nums text-center ${
-                    badge.allMuted
-                      ? 'bg-[#2a3044] text-[#cbd5e1]'
-                      : 'bg-accent-solid text-white'
-                  }`}
-                >
-                  {badge.count > 99 ? '99+' : badge.count}
-                </span>
-              )}
-              {isActive && (
-                <span className="absolute inset-x-1 bottom-0 h-[2.5px] rounded-full bg-accent-solid" />
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {!compact && (
+        <div
+          className="shrink-0 h-10 px-1.5 border-b border-border-subtle flex items-center justify-between gap-0.5 overflow-x-auto no-scrollbar"
+          role="tablist"
+          aria-label="Папки чатов"
+          data-testid="chat-folders-bar"
+        >
+          {FOLDERS.map((folder) => {
+            const isActive = folder.id === activeFolder;
+            const badge = folderBadges[folder.id];
+            return (
+              <button
+                key={folder.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                aria-label={folder.ariaLabel ?? folder.label}
+                onClick={() => setActiveFolder(folder.id)}
+                data-testid={`folder-tab-${folder.id}`}
+                className={`relative shrink-0 h-full px-1.5 flex items-center gap-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'text-accent-text'
+                    : 'text-text-secondary hover:text-text-primary'
+                }`}
+              >
+                <span>{folder.label}</span>
+                {badge.count > 0 && (
+                  <span
+                    className={`min-w-[16px] h-4 px-1 rounded-full text-[10px] leading-4 font-semibold tabular-nums text-center ${
+                      badge.allMuted
+                        ? 'bg-[#2a3044] text-[#cbd5e1]'
+                        : 'bg-accent-solid text-white'
+                    }`}
+                  >
+                    {badge.count > 99 ? '99+' : badge.count}
+                  </span>
+                )}
+                {isActive && (
+                  <span className="absolute inset-x-1 bottom-0 h-[2.5px] rounded-full bg-accent-solid" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Android PWA Install Banner */}
-      {canInstallPwa && onInstallPwa && (
+      {!compact && canInstallPwa && onInstallPwa && (
         <div className="shrink-0 mx-3 mt-2.5 p-2.5 rounded-2xl bg-accent-soft border border-accent-solid/40 flex items-center justify-between gap-2.5">
           <div className="min-w-0">
             <p className="text-[13px] leading-[17px] font-semibold text-text-primary">
@@ -618,7 +682,7 @@ export function ChatList({
       {/* Scrollable list with pb-20 so FAB never overlaps the last item */}
       <div className="flex-1 min-h-0 overflow-y-auto pt-0.5 pb-20 space-y-1">
         {/* Invites section */}
-        {invites.length > 0 && activeFolder === 'all' && (
+        {!compact && invites.length > 0 && activeFolder === 'all' && (
           <section className="px-2.5 pt-1 space-y-2" aria-label="Приглашения">
             <h2 className="px-1.5 text-[11px] font-semibold uppercase tracking-wider text-accent-text">
               Приглашения ({invites.length})
@@ -687,11 +751,13 @@ export function ChatList({
               onOpenMenu={setOpenMenuRoomId}
               onTogglePin={onTogglePin}
               onToggleMute={onToggleMute}
+              compact={compact}
             />
           ))}
         </div>
 
-        {visibleItems.length === 0 &&
+        {!compact &&
+          visibleItems.length === 0 &&
           (invites.length === 0 || activeFolder !== 'all') && (
             <div className="py-10 px-4 text-center">
               <p className="text-[14px] font-medium text-text-secondary">
@@ -720,7 +786,9 @@ export function ChatList({
         onClick={onOpenNewChat}
         aria-label="Новый чат"
         data-testid="new-chat-fab"
-        className="absolute right-4 bottom-4 z-10 w-[52px] h-[52px] rounded-full bg-accent-solid hover:bg-accent-hover active:bg-accent-active text-white shadow-lg shadow-black/45 flex items-center justify-center transition-transform hover:scale-105 cursor-pointer"
+        className={`absolute bottom-4 z-10 rounded-full bg-accent-solid hover:bg-accent-hover active:bg-accent-active text-white shadow-lg shadow-black/45 flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
+          compact ? 'left-1/2 -translate-x-1/2 w-11 h-11' : 'right-4 w-[52px] h-[52px]'
+        }`}
       >
         <svg
           className="w-5 h-5"

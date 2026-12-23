@@ -20,11 +20,13 @@ import { CallMiniBar } from './components/call/CallMiniBar';
 import { ChatList } from './components/ChatList';
 import { LogoMark } from './components/LogoMark';
 import { NavigationDrawer } from './components/NavigationDrawer';
+import { SidebarResizeHandle } from './components/SidebarResizeHandle';
 import { config } from './config';
 import { useCall } from './hooks/useCall';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { useRooms } from './hooks/useRooms';
+import { useSidebarResize } from './hooks/useSidebarResize';
 import {
   isRoomMuted,
   loadChatPrefs,
@@ -193,6 +195,7 @@ export function App() {
 
   const roomsState = useRooms(screen === 'workspace' ? client : null);
   const calls = useCall(screen === 'workspace' ? client : null);
+  const sidebar = useSidebarResize();
   const activeCallId = calls.activeCall?.callId ?? null;
 
   // Новый звонок всегда открывается развёрнутым; после завершения флаг сбрасывается
@@ -645,16 +648,19 @@ export function App() {
             call={calls.activeCall}
             onExpand={handleExpandCall}
             onToggleMic={() => void calls.toggleMic()}
+            onStopScreenshare={() => void calls.toggleScreenshare()}
             onHangup={calls.hangup}
           />
         ) : undefined
       }
     >
-      {/* Left column: ChatList */}
+      {/* Left column: ChatList + Telegram-style resizable edge on desktop */}
       <div
+        data-testid="sidebar-pane"
+        style={sidebar.isDesktop ? { width: `${sidebar.width}px` } : undefined}
         className={`${
           showRightPaneOnMobile ? 'hidden md:flex' : 'flex'
-        } w-full md:w-[332px] shrink-0 h-full`}
+        } relative w-full shrink-0 h-full`}
       >
         <ChatList
           client={client}
@@ -667,6 +673,7 @@ export function App() {
           activeRoomId={settingsOpen ? null : activeRoomId}
           chatPrefs={chatPrefs}
           canInstallPwa={pwaInstall.canInstall}
+          compact={sidebar.isDesktop && sidebar.isCompact}
           onInstallPwa={() => void pwaInstall.promptInstall()}
           onSelectRoom={handleSelectRoom}
           onAcceptInvite={handleAcceptInvite}
@@ -676,6 +683,14 @@ export function App() {
           onTogglePin={handleTogglePin}
           onToggleMute={handleToggleMute}
           onOpenSettings={handleOpenSettings}
+        />
+        <SidebarResizeHandle
+          width={sidebar.width}
+          maxWidth={sidebar.maxWidth}
+          isResizing={sidebar.isResizing}
+          onPointerDown={sidebar.onPointerDown}
+          onDoubleClick={sidebar.resetWidth}
+          onStep={sidebar.stepWidth}
         />
       </div>
 

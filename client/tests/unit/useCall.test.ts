@@ -33,6 +33,35 @@ class SimpleEmitter {
   }
 }
 
+class FakeFeed extends SimpleEmitter {
+  stream: MediaStream;
+  constructor(stream: MediaStream) {
+    super();
+    this.stream = stream;
+  }
+  isAudioMuted = () => false;
+}
+
+class FakeVideoTrack extends SimpleEmitter {
+  contentHint = '';
+  applyConstraints = vi.fn(async () => {});
+  addEventListener = (event: string, fn: Handler) => {
+    this.on(event, fn);
+  };
+  removeEventListener = (event: string, fn: Handler) => {
+    this.off(event, fn);
+  };
+}
+
+function makeFakeScreenStream(id: string) {
+  const track = new FakeVideoTrack();
+  const stream = {
+    id,
+    getVideoTracks: () => [track],
+  } as unknown as MediaStream;
+  return { stream, track };
+}
+
 class FakeCall extends SimpleEmitter {
   callId: string;
   roomId: string;
@@ -42,7 +71,12 @@ class FakeCall extends SimpleEmitter {
   hangupParty?: string;
   localUsermediaFeed: undefined = undefined;
   remoteUsermediaFeed: undefined = undefined;
+  localScreensharingFeed: FakeFeed | undefined = undefined;
+  remoteScreensharingFeed: FakeFeed | undefined = undefined;
+  localScreensharingStream: MediaStream | undefined = undefined;
+  remoteScreensharingStream: MediaStream | undefined = undefined;
   muted = false;
+  screensharing = false;
 
   placeVoiceCall = vi.fn(async () => {
     this.setState('invite_sent');
@@ -75,7 +109,18 @@ class FakeCall extends SimpleEmitter {
     return m;
   });
 
+  setScreensharingEnabled = vi.fn(async (enabled: boolean, _opts?: { audio?: boolean }) => {
+    this.screensharing = enabled;
+    if (!enabled) {
+      this.localScreensharingFeed = undefined;
+      this.localScreensharingStream = undefined;
+      this.emit('feeds_changed', []);
+    }
+    return enabled;
+  });
+
   isMicrophoneMuted = () => this.muted;
+  isScreensharing = () => this.screensharing;
   callHasEnded = () => this.state === 'ended';
   getOpponentMember = () => ({
     userId: this.invitee ?? '@petr:chat.gaziva.ru',
@@ -333,5 +378,186 @@ describe('useCall state machine', () => {
       'm.call.hangup',
       expect.objectContaining({ call_id: 'c-ans-nomic', reason: 'user_hangup' }),
     );
+  });
+
+  describe('screen sharing', () => {
+    const originalMediaDevices = navigator.mediaDevices;
+    const originalMatchMedia = window.matchMedia;
+
+    beforeEach(() => {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getDisplayMedia: vi.fn() },
+      });
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({ matches: false })),
+      });
+    });
+
+    afterEach(() => {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    });
+
+    async function setupConnectedCall(callId: string) {
+      const client = new FakeClient();
+      renderWith(client);
+      const call = new FakeCall(callId);
+      nextCreatedCall = call;
+      await act(async () => {
+        await latest!.startCall('!dm:chat.gaziva.ru', '@petr:chat.gaziva.ru');
+      });
+      act(() => {
+        call.setState('connected');
+      });
+      return { client, call };
+    }
+
+    it('enables screensharing with audio:false, tunes track and syncs localScreenStream', async () => {
+      const { call } = await setupConnectedCall('c-ss-on');
+      const { stream, track } = makeFakeScreenStream('local-screen-1');
+
+      call.setScreensharingEnabled.mockImplementation(async (enabled: boolean) => {
+        call.screensharing = enabled;
+        call.localScreensharingFeed = enabled ? new FakeFeed(stream) : undefined;
+        call.localScreensharingStream = enabled ? stream : undefined;
+        call.emit('feeds_changed', []);
+        return enabled;
+      });
+
+      await act(async () => {
+        await latest!.toggleScreenshare();
+      });
+
+      expect(call.setScreensharingEnabled).toHaveBeenCalledWith(true, { audio: false });
+      expect(latest!.activeCall?.isScreensharing).toBe(true);
+      expect(latest!.activeCall?.localScreenStream).toBe(stream);
+      expect(track.contentHint).toBe('detail');
+    });
+
+    it('tracks remoteScreensharingFeed appearing and disappearing', async () => {
+      const { call } = await setupConnectedCall('c-ss-remote');
+      const { stream } = makeFakeScreenStream('remote-screen-1');
+
+      act(() => {
+        call.remoteScreensharingFeed = new FakeFeed(stream);
+        call.remoteScreensharingStream = stream;
+        call.emit('feeds_changed', []);
+      });
+      expect(latest!.activeCall?.remoteScreenStream).toBe(stream);
+
+      act(() => {
+        call.remoteScreensharingFeed = undefined;
+        call.remoteScreensharingStream = undefined;
+        call.emit('feeds_changed', []);
+      });
+      expect(latest!.activeCall?.remoteScreenStream).toBeNull();
+    });
+
+    it('stops screensharing cleanly when browser fires track ended event', async () => {
+      const { call } = await setupConnectedCall('c-ss-ended');
+      const { stream, track } = makeFakeScreenStream('local-screen-2');
+
+      call.setScreensharingEnabled.mockImplementation(async (enabled: boolean) => {
+        call.screensharing = enabled;
+        call.localScreensharingFeed = enabled ? new FakeFeed(stream) : undefined;
+        call.localScreensharingStream = enabled ? stream : undefined;
+        call.emit('feeds_changed', []);
+        return enabled;
+      });
+
+      await act(async () => {
+        await latest!.toggleScreenshare();
+      });
+      expect(latest!.activeCall?.isScreensharing).toBe(true);
+
+      await act(async () => {
+        track.emit('ended');
+        await Promise.resolve();
+      });
+
+      expect(call.setScreensharingEnabled).toHaveBeenCalledWith(false);
+      expect(latest!.activeCall?.isScreensharing).toBe(false);
+      expect(latest!.activeCall?.localScreenStream).toBeNull();
+    });
+
+    it('keeps state unchanged when user cancels browser screen picker (SDK returns false)', async () => {
+      const { call } = await setupConnectedCall('c-ss-cancel');
+      call.setScreensharingEnabled.mockImplementation(async () => false);
+
+      await act(async () => {
+        await latest!.toggleScreenshare();
+      });
+
+      expect(call.setScreensharingEnabled).toHaveBeenCalledWith(true, { audio: false });
+      expect(latest!.activeCall?.isScreensharing).toBe(false);
+      expect(latest!.activeCall?.localScreenStream).toBeNull();
+    });
+
+    it('clears screensharing streams and flag when call hangs up mid-share', async () => {
+      const { call } = await setupConnectedCall('c-ss-hangup');
+      const { stream: localStream } = makeFakeScreenStream('local-screen-3');
+      const { stream: remoteStream } = makeFakeScreenStream('remote-screen-3');
+
+      call.setScreensharingEnabled.mockImplementation(async (enabled: boolean) => {
+        call.screensharing = enabled;
+        call.localScreensharingFeed = enabled ? new FakeFeed(localStream) : undefined;
+        call.localScreensharingStream = enabled ? localStream : undefined;
+        call.emit('feeds_changed', []);
+        return enabled;
+      });
+
+      await act(async () => {
+        await latest!.toggleScreenshare();
+      });
+      act(() => {
+        call.remoteScreensharingFeed = new FakeFeed(remoteStream);
+        call.remoteScreensharingStream = remoteStream;
+        call.emit('feeds_changed', []);
+      });
+      expect(latest!.activeCall?.isScreensharing).toBe(true);
+      expect(latest!.activeCall?.remoteScreenStream).toBe(remoteStream);
+
+      act(() => {
+        latest!.hangup();
+      });
+
+      expect(latest!.activeCall?.phase).toBe('ended');
+      expect(latest!.activeCall?.isScreensharing).toBe(false);
+      expect(latest!.activeCall?.localScreenStream).toBeNull();
+      expect(latest!.activeCall?.remoteScreenStream).toBeNull();
+    });
+
+    it('ignores toggleScreenshare during calling and connecting phases', async () => {
+      const client = new FakeClient();
+      renderWith(client);
+      const call = new FakeCall('c-ss-early');
+      nextCreatedCall = call;
+
+      await act(async () => {
+        await latest!.startCall('!dm:chat.gaziva.ru', '@petr:chat.gaziva.ru');
+      });
+      expect(latest!.activeCall?.phase).toBe('calling');
+
+      await act(async () => {
+        await latest!.toggleScreenshare();
+      });
+      expect(call.setScreensharingEnabled).not.toHaveBeenCalled();
+
+      act(() => {
+        call.setState('connecting');
+      });
+      await act(async () => {
+        await latest!.toggleScreenshare();
+      });
+      expect(call.setScreensharingEnabled).not.toHaveBeenCalled();
+    });
   });
 });

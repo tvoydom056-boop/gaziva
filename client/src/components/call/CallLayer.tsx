@@ -87,6 +87,7 @@ export function CallLayer({
           call={activeCall}
           self={self}
           onToggleMic={() => void calls.toggleMic()}
+          onToggleScreenshare={() => void calls.toggleScreenshare()}
           onHangup={calls.hangup}
           onMinimizeToChats={onMinimizeToChats}
           onOpenCallChat={onOpenCallChat}
