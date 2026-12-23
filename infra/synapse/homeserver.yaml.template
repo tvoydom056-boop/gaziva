@@ -67,7 +67,7 @@ rc_login:
     per_second: 0.05
     burst_count: 3
 
-max_upload_size: 10M
+max_upload_size: 50M
 presence:
   enabled: true
 report_stats: false

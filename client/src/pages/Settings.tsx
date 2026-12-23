@@ -1,7 +1,27 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import { AppShell } from '../components/AppShell';
+import { Avatar } from '../components/Avatar';
 import { RecoveryKeyDialog } from '../components/RecoveryKeyDialog';
+import {
+  isAutoTranscribeEnabled,
+  isSoundEnabled,
+  setAutoTranscribeEnabled,
+  setSoundEnabled,
+} from '../lib/sound';
+import {
+  getStoredTheme,
+  setTheme,
+  THEMES,
+  type ThemeId,
+} from '../lib/theme';
 import {
   changeAccountPassword,
   deleteOwnDevice,
@@ -12,6 +32,7 @@ import {
   type DeviceEntry,
   type RestoreResult,
 } from '../matrix/crypto';
+import { uploadProfileAvatar } from '../matrix/media';
 import {
   disablePush,
   enablePush,
@@ -23,6 +44,9 @@ import {
 export interface SettingsViewData {
   userId: string;
   deviceId: string;
+  displayName?: string;
+  avatarMxc?: string | null;
+  canInstallPwa?: boolean;
   push: PushStatus;
   security: CryptoSecuritySummary;
   devices: DeviceEntry[];
@@ -32,6 +56,11 @@ export interface SettingsPageProps {
   client: MatrixClient | null;
   onBack: () => void;
   onLogout: () => Promise<void>;
+  embedded?: boolean;
+  canInstallPwa?: boolean;
+  isStandalonePwa?: boolean;
+  onInstallPwa?: () => Promise<void> | void;
+  onProfileUpdated?: () => void;
   /** Optional static data for dev preview harness */
   previewData?: SettingsViewData;
   initialRecoveryOpen?: boolean;
@@ -51,9 +80,38 @@ export function SettingsPage({
   client,
   onBack,
   onLogout,
+  embedded = false,
+  canInstallPwa = false,
+  isStandalonePwa = false,
+  onInstallPwa,
+  onProfileUpdated,
   previewData,
   initialRecoveryOpen = false,
 }: SettingsPageProps) {
+  const userId = previewData?.userId ?? client?.getUserId() ?? '';
+  const deviceId = previewData?.deviceId ?? client?.getDeviceId() ?? '';
+  const defaultDisplayName =
+    previewData?.displayName ??
+    (userId ? userId.replace(/^@/, '').split(':')[0] || userId : 'Пользователь');
+
+  // Profile state
+  const [displayName, setDisplayName] = useState(defaultDisplayName);
+  const [avatarMxc, setAvatarMxc] = useState<string | null>(
+    previewData?.avatarMxc ?? null,
+  );
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Appearance & Chat preferences
+  const [activeTheme, setActiveTheme] = useState<ThemeId>(() => getStoredTheme());
+  const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+  const [autoTranscribeOn, setAutoTranscribeOn] = useState<boolean>(() =>
+    isAutoTranscribeEnabled(),
+  );
+
+  // Notifications, E2EE & Devices (v1)
   const [push, setPush] = useState<PushStatus>(
     previewData?.push ?? {
       supported: true,
@@ -73,7 +131,9 @@ export function SettingsPage({
       crossSigningStatus: null,
     },
   );
-  const [devices, setDevices] = useState<DeviceEntry[]>(previewData?.devices ?? []);
+  const [devices, setDevices] = useState<DeviceEntry[]>(
+    previewData?.devices ?? [],
+  );
   const [loading, setLoading] = useState(!previewData);
 
   const [pushBusy, setPushBusy] = useState(false);
@@ -105,14 +165,22 @@ export function SettingsPage({
     if (!client) return;
     setLoading(true);
     try {
-      const [pushState, secState, devList] = await Promise.all([
+      const uid = client.getUserId();
+      const [pushState, secState, devList, profile] = await Promise.all([
         getPushStatus(client),
         getCryptoSecuritySummary(client),
         listOwnDevices(client).catch(() => []),
+        uid ? client.getProfileInfo(uid).catch(() => null) : Promise.resolve(null),
       ]);
       setPush(pushState);
       setSecurity(secState);
       setDevices(devList);
+      if (profile?.displayname) {
+        setDisplayName(profile.displayname);
+      }
+      if (profile?.avatar_url) {
+        setAvatarMxc(profile.avatar_url);
+      }
     } finally {
       setLoading(false);
     }
@@ -122,6 +190,68 @@ export function SettingsPage({
     if (previewData) return;
     void loadAll();
   }, [loadAll, previewData]);
+
+  const handleSaveProfileName = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!client || profileBusy) return;
+    const trimmed = displayName.trim();
+    if (!trimmed) {
+      setProfileError('Имя не может быть пустым');
+      return;
+    }
+    setProfileBusy(true);
+    setProfileError(null);
+    setProfileFeedback(null);
+    try {
+      await client.setDisplayName(trimmed);
+      setProfileFeedback('Имя обновлено');
+      onProfileUpdated?.();
+    } catch (err) {
+      setProfileError(
+        err instanceof Error ? err.message : 'Не удалось обновить имя',
+      );
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const handleAvatarFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !client || profileBusy) return;
+    setProfileBusy(true);
+    setProfileError(null);
+    setProfileFeedback(null);
+    try {
+      const mxc = await uploadProfileAvatar(client, file);
+      setAvatarMxc(mxc);
+      setProfileFeedback('Аватар обновлён');
+      onProfileUpdated?.();
+    } catch (err) {
+      setProfileError(
+        err instanceof Error ? err.message : 'Не удалось загрузить аватар',
+      );
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const handleSelectTheme = (themeId: ThemeId) => {
+    const applied = setTheme(themeId);
+    setActiveTheme(applied);
+  };
+
+  const handleToggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    setSoundEnabled(next);
+  };
+
+  const handleToggleAutoTranscribe = () => {
+    const next = !autoTranscribeOn;
+    setAutoTranscribeOn(next);
+    setAutoTranscribeEnabled(next);
+  };
 
   const handleTogglePush = async () => {
     if (!client || pushBusy) return;
@@ -140,7 +270,9 @@ export function SettingsPage({
       setPush(next);
     } catch (err) {
       setPushError(
-        err instanceof Error ? err.message : 'Не удалось изменить настройки уведомлений',
+        err instanceof Error
+          ? err.message
+          : 'Не удалось изменить настройки уведомлений',
       );
     } finally {
       setPushBusy(false);
@@ -173,7 +305,9 @@ export function SettingsPage({
       setDevices(updated);
     } catch (err) {
       setDeleteError(
-        err instanceof Error ? err.message : 'Не удалось завершить сессию устройства',
+        err instanceof Error
+          ? err.message
+          : 'Не удалось завершить сессию устройства',
       );
     } finally {
       setDeleteBusy(false);
@@ -225,12 +359,11 @@ export function SettingsPage({
     return res;
   };
 
-  const userId = previewData?.userId ?? client?.getUserId() ?? '';
-  const deviceId = previewData?.deviceId ?? client?.getDeviceId() ?? '';
+  const effectiveCanInstall = previewData?.canInstallPwa ?? canInstallPwa;
 
-  return (
-    <AppShell variant="chat">
-      <header className="shrink-0 pt-safe bg-canvas border-b border-border-subtle">
+  const content = (
+    <div className="flex-1 min-h-0 flex flex-col bg-canvas overflow-hidden">
+      <header className="shrink-0 pt-safe bg-sidebar/95 backdrop-blur-md border-b border-border-subtle">
         <div className="h-14 px-2 flex items-center gap-1">
           <button
             type="button"
@@ -258,7 +391,246 @@ export function SettingsPage({
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-3 py-4 pb-safe space-y-4">
-        {/* Notifications */}
+        {/* Profile */}
+        <section
+          className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3"
+          data-testid="settings-profile"
+        >
+          <h2 className="text-[15px] leading-[21px] font-semibold text-text-primary">
+            Профиль
+          </h2>
+
+          <div className="flex items-center gap-3.5">
+            <div className="relative">
+              <Avatar
+                id={userId || displayName}
+                name={displayName}
+                client={client}
+                avatarMxc={avatarMxc}
+                size="xl"
+              />
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handleAvatarFileChange(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={profileBusy}
+                onClick={() => avatarInputRef.current?.click()}
+                aria-label="Сменить аватар"
+                className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-accent-solid hover:bg-accent-hover text-white border-2 border-surface flex items-center justify-center shadow cursor-pointer disabled:opacity-50"
+              >
+                <svg
+                  className="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                  <circle cx="12" cy="13" r="4" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <p className="text-[16px] leading-[21px] font-semibold text-text-primary truncate">
+                {displayName}
+              </p>
+              <p className="text-[12px] leading-[16px] text-text-muted font-mono truncate">
+                {userId}
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleSaveProfileName(e)}
+            className="flex gap-2"
+          >
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="Отображаемое имя"
+              aria-label="Отображаемое имя"
+              className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-canvas border border-border-default text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted focus:border-border-focus"
+            />
+            <button
+              type="submit"
+              disabled={profileBusy || !displayName.trim()}
+              className="shrink-0 min-h-11 px-4 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[14px] font-semibold disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              Сохранить
+            </button>
+          </form>
+
+          {profileFeedback && (
+            <p className="text-[12px] text-online">{profileFeedback}</p>
+          )}
+          {profileError && (
+            <p role="alert" className="text-[12px] text-danger-text">
+              {profileError}
+            </p>
+          )}
+        </section>
+
+        {/* Appearance: 4 themes */}
+        <section
+          className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3"
+          data-testid="settings-themes"
+        >
+          <div>
+            <h2 className="text-[15px] leading-[21px] font-semibold text-text-primary">
+              Оформление
+            </h2>
+            <p className="text-[12px] leading-[16px] text-text-secondary">
+              Акцентный цвет пузырей и подсветки интерфейса
+            </p>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2">
+            {THEMES.map((theme) => {
+              const selected = theme.id === activeTheme;
+              return (
+                <button
+                  key={theme.id}
+                  type="button"
+                  onClick={() => handleSelectTheme(theme.id)}
+                  aria-pressed={selected}
+                  data-testid={`theme-option-${theme.id}`}
+                  className={`py-2.5 px-1.5 rounded-2xl border flex flex-col items-center gap-2 transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-accent-soft border-accent-solid text-text-primary'
+                      : 'bg-canvas border-border-subtle text-text-secondary hover:border-border-default'
+                  }`}
+                >
+                  <span
+                    className="w-9 h-9 rounded-full flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.25)]"
+                    style={{ backgroundImage: theme.swatchGradient }}
+                  >
+                    {selected && (
+                      <svg
+                        className="w-4 h-4 text-white"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                    )}
+                  </span>
+                  <span className="text-[12px] leading-[15px] font-medium">
+                    {theme.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Chat & Voice preferences */}
+        <section className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3.5">
+          <h2 className="text-[15px] leading-[21px] font-semibold text-text-primary">
+            Чат и голос
+          </h2>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[14px] leading-[20px] font-medium text-text-primary">
+                Звук входящих сообщений
+              </p>
+              <p className="text-[12px] leading-[16px] text-text-secondary">
+                Мягкий локальный сигнал при новых сообщениях
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={soundOn}
+              aria-label="Звук входящих сообщений"
+              onClick={handleToggleSound}
+              className={`shrink-0 relative w-12 h-7 rounded-full transition-colors cursor-pointer ${
+                soundOn
+                  ? 'bg-accent-solid'
+                  : 'bg-surface-elevated border border-border-default'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-text-primary transition-transform ${
+                  soundOn ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="pt-3 border-t border-border-subtle flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[14px] leading-[20px] font-medium text-text-primary">
+                Авто-расшифровка голосовых
+              </p>
+              <p className="text-[12px] leading-[16px] text-text-secondary">
+                Локальный Whisper переводит голосовые в текст и шифрует результат
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoTranscribeOn}
+              aria-label="Авто-расшифровка голосовых"
+              onClick={handleToggleAutoTranscribe}
+              className={`shrink-0 relative w-12 h-7 rounded-full transition-colors cursor-pointer ${
+                autoTranscribeOn
+                  ? 'bg-accent-solid'
+                  : 'bg-surface-elevated border border-border-default'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-text-primary transition-transform ${
+                  autoTranscribeOn ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+        </section>
+
+        {/* PWA install for Android */}
+        {(effectiveCanInstall || isStandalonePwa) && (
+          <section className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-[15px] leading-[21px] font-semibold text-text-primary">
+                  Приложение на телефоне
+                </h2>
+                <p className="text-[12px] leading-[16px] text-text-secondary">
+                  {isStandalonePwa
+                    ? 'Gaziva уже установлена как приложение'
+                    : 'Установите Gaziva на главный экран Android в один тап'}
+                </p>
+              </div>
+              {effectiveCanInstall && onInstallPwa && (
+                <button
+                  type="button"
+                  onClick={() => void onInstallPwa()}
+                  className="shrink-0 min-h-11 px-4 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[14px] font-semibold transition-colors cursor-pointer"
+                >
+                  Установить
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Notifications (v1 preserved) */}
         <section className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -266,7 +638,8 @@ export function SettingsPage({
                 Уведомления
               </h2>
               <p className="text-[12px] leading-[16px] text-text-secondary">
-                В пуш попадает только «Gaziva — Новое сообщение», без текста переписки
+                В пуш попадает только «Gaziva — Новое сообщение», без текста
+                переписки
               </p>
             </div>
             <button
@@ -277,7 +650,9 @@ export function SettingsPage({
               disabled={pushBusy || !push.supported || push.iosNeedsStandalone}
               onClick={() => void handleTogglePush()}
               className={`shrink-0 relative w-12 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
-                push.enabled ? 'bg-accent-solid' : 'bg-surface-elevated border border-border-default'
+                push.enabled
+                  ? 'bg-accent-solid'
+                  : 'bg-surface-elevated border border-border-default'
               }`}
             >
               <span
@@ -290,8 +665,9 @@ export function SettingsPage({
 
           {push.iosNeedsStandalone && (
             <p className="p-2.5 rounded-xl bg-warning-bg border border-warning-border text-warning-text text-[12px] leading-[17px]">
-              На iPhone уведомления работают только в установленном приложении: нажмите
-              «Поделиться» → «На экран «Домой»» и откройте Gaziva с домашнего экрана.
+              На iPhone уведомления работают только в установленном приложении:
+              нажмите «Поделиться» → «На экран «Домой»» и откройте Gaziva с
+              домашнего экрана.
             </p>
           )}
 
@@ -302,10 +678,15 @@ export function SettingsPage({
           )}
 
           {pushFeedback && (
-            <p className="text-[12px] leading-[16px] text-online">{pushFeedback}</p>
+            <p className="text-[12px] leading-[16px] text-online">
+              {pushFeedback}
+            </p>
           )}
           {pushError && (
-            <p role="alert" className="text-[12px] leading-[16px] text-danger-text">
+            <p
+              role="alert"
+              className="text-[12px] leading-[16px] text-danger-text"
+            >
               {pushError}
             </p>
           )}
@@ -320,7 +701,7 @@ export function SettingsPage({
           </button>
         </section>
 
-        {/* Security / E2EE */}
+        {/* Security / E2EE (v1 preserved) */}
         <section className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3">
           <h2 className="text-[15px] leading-[21px] font-semibold text-text-primary">
             Безопасность и шифрование
@@ -341,7 +722,9 @@ export function SettingsPage({
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-text-secondary">Резервная копия ключей</span>
+              <span className="text-text-secondary">
+                Резервная копия ключей
+              </span>
               <span
                 className={`px-2.5 py-0.5 rounded-full text-[12px] font-medium ${
                   security.activeBackupVersion
@@ -378,7 +761,7 @@ export function SettingsPage({
           </button>
         </section>
 
-        {/* Devices */}
+        {/* Devices (v1 preserved) */}
         <section className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[15px] leading-[21px] font-semibold text-text-primary">
@@ -390,9 +773,13 @@ export function SettingsPage({
           </div>
 
           {loading ? (
-            <p className="text-[13px] text-text-secondary">Загрузка списка устройств…</p>
+            <p className="text-[13px] text-text-secondary">
+              Загрузка списка устройств…
+            </p>
           ) : devices.length === 0 ? (
-            <p className="text-[13px] text-text-secondary">Нет данных об устройствах</p>
+            <p className="text-[13px] text-text-secondary">
+              Нет данных об устройствах
+            </p>
           ) : (
             <ul className="divide-y divide-border-subtle">
               {devices.map((dev) => (
@@ -419,7 +806,9 @@ export function SettingsPage({
                         type="button"
                         onClick={() => {
                           setDeletingDeviceId(
-                            deletingDeviceId === dev.deviceId ? null : dev.deviceId,
+                            deletingDeviceId === dev.deviceId
+                              ? null
+                              : dev.deviceId,
                           );
                           setDeletePassword('');
                           setDeleteError(null);
@@ -438,7 +827,9 @@ export function SettingsPage({
                     >
                       <p className="text-[12px] leading-[16px] text-text-secondary">
                         Введите пароль для завершения сессии на устройстве{' '}
-                        <span className="font-mono text-text-primary">{dev.deviceId}</span>
+                        <span className="font-mono text-text-primary">
+                          {dev.deviceId}
+                        </span>
                       </p>
                       <input
                         type="password"
@@ -464,7 +855,7 @@ export function SettingsPage({
                         <button
                           type="submit"
                           disabled={deleteBusy || !deletePassword}
-                          className="flex-1 min-h-11 rounded-xl bg-danger-solid text-text-primary text-[13px] font-semibold disabled:opacity-50 cursor-pointer"
+                          className="flex-1 min-h-11 rounded-xl bg-danger-solid text-white text-[13px] font-semibold disabled:opacity-50 cursor-pointer"
                         >
                           {deleteBusy ? 'Удаляем…' : 'Завершить'}
                         </button>
@@ -477,7 +868,7 @@ export function SettingsPage({
           )}
         </section>
 
-        {/* Account */}
+        {/* Account (v1 preserved) */}
         <section className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3">
           <div>
             <h2 className="text-[15px] leading-[21px] font-semibold text-text-primary">
@@ -540,7 +931,7 @@ export function SettingsPage({
               <button
                 type="submit"
                 disabled={passwordBusy || !currentPassword || !newPassword}
-                className="w-full h-11 rounded-xl bg-accent-solid hover:bg-accent-hover text-text-primary text-[14px] font-semibold disabled:opacity-50 cursor-pointer"
+                className="w-full h-11 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[14px] font-semibold disabled:opacity-50 cursor-pointer"
               >
                 {passwordBusy ? 'Сохраняем…' : 'Обновить пароль'}
               </button>
@@ -551,15 +942,16 @@ export function SettingsPage({
             <button
               type="button"
               onClick={() => setConfirmLogout(true)}
-              className="w-full min-h-11 px-4 rounded-xl bg-danger-bg border border-danger-border text-[14px] font-semibold text-danger-text hover:bg-danger-solid hover:text-text-primary transition-colors cursor-pointer"
+              className="w-full min-h-11 px-4 rounded-xl bg-danger-bg border border-danger-border text-[14px] font-semibold text-danger-text hover:bg-danger-solid hover:text-white transition-colors cursor-pointer"
             >
               Выйти из аккаунта
             </button>
           ) : (
             <div className="p-3.5 rounded-xl bg-danger-bg border border-danger-border space-y-3">
               <p className="text-[13px] leading-[18px] text-danger-text font-medium">
-                Ключи шифрования на этом устройстве будут удалены. Убедитесь, что у вас
-                сохранён ключ восстановления — без него старые сообщения не откроются.
+                Ключи шифрования на этом устройстве будут удалены. Убедитесь, что
+                у вас сохранён ключ восстановления — без него старые сообщения
+                не откроются.
               </p>
               <div className="flex gap-2">
                 <button
@@ -574,7 +966,7 @@ export function SettingsPage({
                   type="button"
                   disabled={loggingOut}
                   onClick={() => void handleConfirmLogout()}
-                  className="flex-1 min-h-11 rounded-xl bg-danger-solid text-text-primary text-[14px] font-semibold disabled:opacity-50 cursor-pointer"
+                  className="flex-1 min-h-11 rounded-xl bg-danger-solid text-white text-[14px] font-semibold disabled:opacity-50 cursor-pointer"
                 >
                   {loggingOut ? 'Выходим…' : 'Выйти'}
                 </button>
@@ -589,6 +981,12 @@ export function SettingsPage({
         onClose={() => setRecoveryOpen(false)}
         onRestore={handleRestoreKey}
       />
-    </AppShell>
+    </div>
   );
+
+  if (embedded) {
+    return content;
+  }
+
+  return <AppShell variant="chat">{content}</AppShell>;
 }

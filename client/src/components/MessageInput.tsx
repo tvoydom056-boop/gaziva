@@ -4,16 +4,52 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent,
   type KeyboardEvent,
 } from 'react';
 import { clearDraft, loadDraft, saveDraft } from '../lib/draft';
+import type { TimelineMessage } from '../lib/timelineAggregator';
+import {
+  startVoiceRecording,
+  WAVEFORM_BAR_COUNT,
+  type ActiveVoiceRecorder,
+  type VoiceRecordingResult,
+} from '../lib/voiceRecorder';
+import { MAX_UPLOAD_BYTES } from '../matrix/media';
+
+interface PendingAttachment {
+  file: File;
+  isImage: boolean;
+  previewUrl: string | null;
+}
 
 interface MessageInputProps {
   roomId: string;
   disabled?: boolean;
   disabledReason?: string;
   isKeyboardOpen?: boolean;
-  onSend: (text: string) => Promise<void> | void;
+  replyTo?: TimelineMessage | null;
+  editingMessage?: TimelineMessage | null;
+  externalDroppedFile?: File | null;
+  onConsumeDroppedFile?: () => void;
+  onCancelReplyOrEdit?: () => void;
+  onRequestEditLastOwn?: () => void;
+  onSend: (text: string, replyToEventId?: string) => Promise<void> | void;
+  onEditSubmit?: (eventId: string, newText: string) => Promise<void> | void;
+  onSendImage?: (
+    file: File,
+    caption?: string,
+    replyToEventId?: string,
+  ) => Promise<void> | void;
+  onSendFile?: (
+    file: File,
+    caption?: string,
+    replyToEventId?: string,
+  ) => Promise<void> | void;
+  onSendVoice?: (
+    recording: VoiceRecordingResult,
+    replyToEventId?: string,
+  ) => Promise<void> | void;
   onTyping: () => void;
   onStopTyping: () => void;
 }
@@ -25,28 +61,122 @@ function isCoarsePointerDevice(): boolean {
   return window.matchMedia('(pointer: coarse)').matches;
 }
 
+function formatRecordingTimer(ms: number): string {
+  const totalSec = Math.floor(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 export function MessageInput({
   roomId,
   disabled = false,
   disabledReason,
   isKeyboardOpen = false,
+  replyTo = null,
+  editingMessage = null,
+  externalDroppedFile = null,
+  onConsumeDroppedFile,
+  onCancelReplyOrEdit,
+  onRequestEditLastOwn,
   onSend,
+  onEditSubmit,
+  onSendImage,
+  onSendFile,
+  onSendVoice,
   onTyping,
   onStopTyping,
 }: MessageInputProps) {
   const [text, setText] = useState(() => loadDraft(roomId));
   const [sending, setSending] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [inputError, setInputError] = useState<string | null>(null);
 
+  // Voice recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordMs, setRecordMs] = useState(0);
+  const [liveBars, setLiveBars] = useState<number[]>(() =>
+    Array.from({ length: WAVEFORM_BAR_COUNT }, () => 180),
+  );
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recorderRef = useRef<ActiveVoiceRecorder | null>(null);
+
+  const clearAttachment = useCallback(() => {
+    setAttachment((prev) => {
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return null;
+    });
+  }, []);
+
+  // Reset input & draft cleanly when switching rooms
   useEffect(() => {
     setText(loadDraft(roomId));
-  }, [roomId]);
+    clearAttachment();
+    setInputError(null);
+    if (recorderRef.current) {
+      recorderRef.current.cancel();
+      recorderRef.current = null;
+      setIsRecording(false);
+    }
+  }, [roomId, clearAttachment]);
+
+  // Populate text when entering edit mode
+  useEffect(() => {
+    if (editingMessage) {
+      setText(editingMessage.body);
+      textareaRef.current?.focus();
+    }
+  }, [editingMessage]);
+
+  // Cleanup recorder & attachment preview on unmount
+  useEffect(() => {
+    return () => {
+      if (recorderRef.current) {
+        recorderRef.current.cancel();
+        recorderRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (attachment?.previewUrl) {
+        URL.revokeObjectURL(attachment.previewUrl);
+      }
+    };
+  }, [attachment]);
+
+  const attachFile = useCallback(
+    (file: File) => {
+      setInputError(null);
+      if (file.size > MAX_UPLOAD_BYTES) {
+        setInputError('Файл больше 50 МБ — выберите файл поменьше');
+        return;
+      }
+      clearAttachment();
+      const isImage = file.type.startsWith('image/');
+      const previewUrl = isImage ? URL.createObjectURL(file) : null;
+      setAttachment({ file, isImage, previewUrl });
+    },
+    [clearAttachment],
+  );
+
+  useEffect(() => {
+    if (externalDroppedFile) {
+      attachFile(externalDroppedFile);
+      onConsumeDroppedFile?.();
+    }
+  }, [externalDroppedFile, attachFile, onConsumeDroppedFile]);
 
   const resizeTextarea = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const maxHeight = 128; // max-h-32 (~5 lines)
+    const maxHeight = 128;
     el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
   }, []);
 
@@ -57,7 +187,10 @@ export function MessageInput({
   const handleChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     const next = e.target.value;
     setText(next);
-    saveDraft(roomId, next);
+    setInputError(null);
+    if (!editingMessage) {
+      saveDraft(roomId, next);
+    }
     if (next.trim().length > 0) {
       onTyping();
     } else {
@@ -65,86 +198,499 @@ export function MessageInput({
     }
   };
 
+  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      attachFile(file);
+    }
+    e.target.value = '';
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          attachFile(file);
+          return;
+        }
+      }
+    }
+  };
+
   const handleSubmit = useCallback(async () => {
     if (disabled || sending) return;
     const trimmed = text.trim();
+
+    if (editingMessage) {
+      if (!trimmed) return;
+      setSending(true);
+      setInputError(null);
+      try {
+        await onEditSubmit?.(editingMessage.id, trimmed);
+        setText(loadDraft(roomId));
+        onCancelReplyOrEdit?.();
+      } catch (err) {
+        setInputError(
+          err instanceof Error ? err.message : 'Не удалось изменить сообщение',
+        );
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    if (attachment) {
+      setSending(true);
+      setInputError(null);
+      const pending = attachment;
+      clearAttachment();
+      setText('');
+      clearDraft(roomId);
+      onStopTyping();
+      const replyId = replyTo?.id;
+      onCancelReplyOrEdit?.();
+
+      try {
+        if (pending.isImage && onSendImage) {
+          await onSendImage(pending.file, trimmed || undefined, replyId);
+        } else if (onSendFile) {
+          await onSendFile(pending.file, trimmed || undefined, replyId);
+        }
+      } catch (err) {
+        setInputError(
+          err instanceof Error ? err.message : 'Не удалось отправить файл',
+        );
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     if (!trimmed) return;
 
     setSending(true);
+    setInputError(null);
     setText('');
     clearDraft(roomId);
     onStopTyping();
+    const replyId = replyTo?.id;
+    onCancelReplyOrEdit?.();
 
     try {
-      await onSend(trimmed);
+      await onSend(trimmed, replyId);
     } catch {
-      // Matrix SDK keeps local echo in pending events with NOT_SENT if sending fails
+      // Local echo shows failed state
     } finally {
       setSending(false);
     }
-  }, [disabled, sending, text, roomId, onSend, onStopTyping]);
+  }, [
+    disabled,
+    sending,
+    text,
+    editingMessage,
+    attachment,
+    roomId,
+    replyTo,
+    onEditSubmit,
+    onCancelReplyOrEdit,
+    clearAttachment,
+    onStopTyping,
+    onSendImage,
+    onSendFile,
+    onSend,
+  ]);
+
+  const handleStartRecording = async () => {
+    if (disabled || sending || isRecording || !onSendVoice) return;
+    setInputError(null);
+    try {
+      setRecordMs(0);
+      setLiveBars(Array.from({ length: WAVEFORM_BAR_COUNT }, () => 180));
+      const active = await startVoiceRecording((ms, bars) => {
+        setRecordMs(ms);
+        setLiveBars(bars);
+      });
+      recorderRef.current = active;
+      setIsRecording(true);
+    } catch (err) {
+      setInputError(
+        err instanceof Error ? err.message : 'Нет доступа к микрофону',
+      );
+    }
+  };
+
+  const handleCancelRecording = () => {
+    recorderRef.current?.cancel();
+    recorderRef.current = null;
+    setIsRecording(false);
+    setRecordMs(0);
+  };
+
+  const handleFinishRecording = async () => {
+    const active = recorderRef.current;
+    if (!active || !onSendVoice) return;
+    recorderRef.current = null;
+    setIsRecording(false);
+    setSending(true);
+    setInputError(null);
+
+    const replyId = replyTo?.id;
+    onCancelReplyOrEdit?.();
+
+    try {
+      const result = await active.stop();
+      await onSendVoice(result, replyId);
+    } catch (err) {
+      setInputError(
+        err instanceof Error
+          ? err.message
+          : 'Не удалось отправить голосовое сообщение',
+      );
+    } finally {
+      setSending(false);
+      setRecordMs(0);
+    }
+  };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter') return;
-    if (isCoarsePointerDevice()) {
-      // On touch devices Enter always inserts a newline; send via button
+    if (e.key === 'Escape' && (replyTo || editingMessage)) {
+      e.preventDefault();
+      if (editingMessage) {
+        setText(loadDraft(roomId));
+      }
+      onCancelReplyOrEdit?.();
       return;
     }
+
+    if (
+      e.key === 'ArrowUp' &&
+      !text &&
+      !attachment &&
+      !editingMessage &&
+      onRequestEditLastOwn
+    ) {
+      e.preventDefault();
+      onRequestEditLastOwn();
+      return;
+    }
+
+    if (e.key !== 'Enter') return;
+    if (isCoarsePointerDevice()) return;
     if (!e.shiftKey) {
       e.preventDefault();
       void handleSubmit();
     }
   };
 
-  const canSend = !disabled && !sending && text.trim().length > 0;
+  const hasSendablePayload = Boolean(text.trim() || attachment);
+  const showMicButton =
+    !hasSendablePayload && !editingMessage && Boolean(onSendVoice);
 
   return (
     <div
-      className={`shrink-0 bg-canvas border-t border-border-subtle px-3 pt-2 ${
+      className={`shrink-0 bg-sidebar/95 backdrop-blur-md border-t border-border-subtle px-3 pt-2 ${
         isKeyboardOpen ? 'pb-safe-keyboard' : 'pb-safe'
       }`}
     >
-      <div className="min-h-11 flex items-end gap-2">
-        <div className="flex-1 min-w-0">
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={text}
-            disabled={disabled}
-            onChange={handleChange}
-            onKeyDown={handleKeyDown}
-            placeholder={
-              disabled && disabledReason ? disabledReason : 'Сообщение…'
-            }
-            aria-label="Текст сообщения"
-            data-testid="message-input"
-            className="w-full min-h-10 max-h-32 px-3.5 py-2 rounded-2xl bg-surface border border-border-default text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted resize-none focus:border-border-focus disabled:opacity-50"
-          />
-        </div>
-
-        <button
-          type="button"
-          disabled={!canSend}
-          onClick={() => void handleSubmit()}
-          aria-label="Отправить сообщение"
-          data-testid="send-button"
-          className="shrink-0 min-w-11 min-h-11 rounded-full bg-accent-solid hover:bg-accent-hover active:bg-accent-active text-text-primary disabled:opacity-50 transition-colors flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
-        >
-          <svg
-            className="w-5 h-5 translate-x-[1px]"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+      {/* Reply / Edit bar */}
+      {(replyTo || editingMessage) && (
+        <div className="mb-2 px-3 py-2 rounded-xl bg-surface border border-border-subtle flex items-center justify-between gap-2 animate-pop-in">
+          <div className="min-w-0 border-l-[3px] border-accent-text pl-2.5">
+            <p className="text-[12px] leading-[16px] font-semibold text-accent-text truncate">
+              {editingMessage
+                ? 'Редактирование сообщения'
+                : `Ответ ${replyTo?.senderName || 'собеседнику'}`}
+            </p>
+            <p className="text-[12px] leading-[16px] text-text-secondary truncate">
+              {editingMessage ? editingMessage.body : replyTo?.body}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (editingMessage) {
+                setText(loadDraft(roomId));
+              }
+              onCancelReplyOrEdit?.();
+            }}
+            aria-label="Отменить"
+            className="shrink-0 min-w-11 min-h-11 -my-1.5 -mr-1.5 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
           >
-            <line x1="22" y1="2" x2="11" y2="13" />
-            <polygon points="22 2 15 22 11 13 2 9 22 2" />
-          </svg>
-        </button>
-      </div>
+            <svg
+              className="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+      )}
+
+      {/* Pending attachment preview */}
+      {attachment && (
+        <div className="mb-2 px-3 py-2 rounded-xl bg-surface border border-border-default flex items-center justify-between gap-3 animate-pop-in">
+          <div className="min-w-0 flex items-center gap-2.5">
+            {attachment.previewUrl ? (
+              <img
+                src={attachment.previewUrl}
+                alt={attachment.file.name}
+                className="w-11 h-11 rounded-lg object-cover border border-border-subtle shrink-0"
+              />
+            ) : (
+              <span className="w-10 h-10 rounded-lg bg-accent-soft text-accent-text flex items-center justify-center shrink-0">
+                📎
+              </span>
+            )}
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium text-text-primary truncate">
+                {attachment.file.name}
+              </p>
+              <p className="text-[11px] text-text-muted tabular-nums">
+                {(attachment.file.size / 1024).toFixed(0)} КБ · E2EE
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={clearAttachment}
+            aria-label="Убрать вложение"
+            className="shrink-0 min-w-11 min-h-11 -my-1.5 -mr-1.5 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
+          >
+            <svg
+              className="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+      )}
+
+      {inputError && (
+        <p role="alert" className="mb-2 text-[12px] leading-[16px] text-danger-text">
+          {inputError}
+        </p>
+      )}
+
+      {/* Voice Recording Bar */}
+      {isRecording ? (
+        <div
+          className="min-h-11 flex items-center gap-2 animate-pop-in"
+          data-testid="voice-recording-bar"
+        >
+          <button
+            type="button"
+            onClick={handleCancelRecording}
+            aria-label="Отменить запись"
+            className="shrink-0 min-w-11 min-h-11 rounded-full bg-danger-bg border border-danger-border text-danger-text hover:bg-danger-solid hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <svg
+              className="w-5 h-5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6" />
+              <path d="M14 11v6" />
+            </svg>
+          </button>
+
+          <div className="flex-1 min-w-0 h-11 px-3 rounded-2xl bg-surface border border-border-default flex items-center gap-2.5">
+            <span className="shrink-0 w-2.5 h-2.5 rounded-full bg-danger-solid animate-rec-pulse" />
+            <span className="shrink-0 text-[14px] font-semibold text-text-primary tabular-nums">
+              {formatRecordingTimer(recordMs)}
+            </span>
+            <div className="flex-1 min-w-0 h-6 flex items-center gap-[2px]">
+              {liveBars.map((val, idx) => {
+                const heightPct = Math.max(
+                  18,
+                  Math.min(100, Math.round((val / 1024) * 100)),
+                );
+                return (
+                  <span
+                    key={idx}
+                    className="flex-1 rounded-full bg-accent-text/80"
+                    style={{ height: `${heightPct}%` }}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleFinishRecording()}
+            aria-label="Отправить голосовое"
+            className="shrink-0 min-w-11 min-h-11 rounded-full bg-accent-solid hover:bg-accent-hover text-white flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <svg
+              className="w-5 h-5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="12" y1="19" x2="12" y2="5" />
+              <polyline points="5 12 12 5 19 12" />
+            </svg>
+          </button>
+        </div>
+      ) : (
+        <div className="min-h-11 flex items-end gap-1.5">
+          {/* Attachment button */}
+          {(onSendImage || onSendFile) && !editingMessage && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                onChange={handleFileInputChange}
+                className="hidden"
+                aria-hidden="true"
+              />
+              <button
+                type="button"
+                disabled={disabled || sending}
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Прикрепить фото или файл"
+                data-testid="attach-button"
+                className="shrink-0 min-w-11 min-h-11 rounded-full text-text-secondary hover:text-text-primary hover:bg-surface-elevated disabled:opacity-45 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <svg
+                  className="w-5 h-5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                </svg>
+              </button>
+            </>
+          )}
+
+          <div className="flex-1 min-w-0">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={text}
+              disabled={disabled}
+              onChange={handleChange}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              placeholder={
+                disabled && disabledReason
+                  ? disabledReason
+                  : attachment
+                    ? 'Добавить подпись…'
+                    : editingMessage
+                      ? 'Изменить сообщение…'
+                      : 'Сообщение…'
+              }
+              aria-label="Текст сообщения"
+              data-testid="message-input"
+              className="w-full min-h-11 max-h-32 px-3.5 py-2.5 rounded-2xl bg-surface border border-border-default text-[16px] leading-[22px] text-text-primary placeholder:text-text-muted resize-none focus:border-border-focus disabled:opacity-50"
+            />
+          </div>
+
+          {showMicButton ? (
+            <button
+              type="button"
+              disabled={disabled || sending}
+              onClick={() => void handleStartRecording()}
+              aria-label="Записать голосовое сообщение"
+              data-testid="mic-button"
+              className="shrink-0 min-w-11 min-h-11 rounded-full bg-surface-elevated border border-border-default text-text-primary hover:bg-accent-solid hover:border-accent-solid hover:text-white disabled:opacity-45 transition-colors flex items-center justify-center cursor-pointer"
+            >
+              <svg
+                className="w-5 h-5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                <line x1="12" y1="19" x2="12" y2="23" />
+                <line x1="8" y1="23" x2="16" y2="23" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={disabled || sending || !hasSendablePayload}
+              onClick={() => void handleSubmit()}
+              aria-label={
+                editingMessage ? 'Сохранить изменения' : 'Отправить сообщение'
+              }
+              data-testid="send-button"
+              className="shrink-0 min-w-11 min-h-11 rounded-full bg-accent-solid hover:bg-accent-hover active:bg-accent-active text-white disabled:opacity-45 transition-colors flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+            >
+              {editingMessage ? (
+                <svg
+                  className="w-5 h-5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              ) : (
+                <svg
+                  className="w-5 h-5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <line x1="12" y1="19" x2="12" y2="5" />
+                  <polyline points="5 12 12 5 19 12" />
+                </svg>
+              )}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

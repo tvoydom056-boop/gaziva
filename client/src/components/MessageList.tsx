@@ -1,21 +1,47 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from 'react';
+import type { MatrixClient } from 'matrix-js-sdk';
+import type { TranscribeState } from '../hooks/useTimeline';
 import { groupByDate, isSameMessageSeries } from '../lib/groupByDate';
-import type { TimelineMessage } from '../hooks/useTimeline';
+import type { TimelineMessage } from '../lib/timelineAggregator';
 import { DateSeparator } from './DateSeparator';
+import type { LightboxImageData } from './Lightbox';
 import { MessageBubble } from './MessageBubble';
 import { ScrollToBottom } from './ScrollToBottom';
 import { TypingIndicator } from './TypingIndicator';
 
 interface MessageListProps {
+  client?: MatrixClient | null;
+  roomId?: string;
   messages: TimelineMessage[];
+  isGroupChat?: boolean;
   hasMoreHistory: boolean;
   isLoadingHistory: boolean;
   isPartnerTyping: boolean;
   unreadCount: number;
+  searchQuery?: string;
+  activeSearchMessageId?: string | null;
+  transcribeStates?: Record<string, TranscribeState>;
+  transcribeErrors?: Record<string, string>;
+  previewVoiceRateById?: Record<string, 1 | 1.5 | 2>;
   forceShowScrollToBottom?: boolean;
   onLoadOlder: () => Promise<boolean>;
   onRetryMessage: (message: TimelineMessage) => void;
   onOpenRecovery: () => void;
+  onReply?: (message: TimelineMessage) => void;
+  onEdit?: (message: TimelineMessage) => void;
+  onDelete?: (message: TimelineMessage) => void;
+  onToggleReaction?: (eventId: string, emoji: string) => void;
+  onOpenLightbox?: (data: LightboxImageData) => void;
+  onRequestTranscribe?: (message: TimelineMessage) => void;
+  onDropFile?: (file: File) => void;
   onBottomStateChange?: (isAtBottom: boolean) => void;
 }
 
@@ -24,27 +50,84 @@ const FAB_SHOW_THRESHOLD = 160;
 const TOP_LOAD_THRESHOLD = 80;
 
 export function MessageList({
+  client,
+  roomId = '',
   messages,
+  isGroupChat = false,
   hasMoreHistory,
   isLoadingHistory,
   isPartnerTyping,
   unreadCount,
+  searchQuery = '',
+  activeSearchMessageId = null,
+  transcribeStates = {},
+  transcribeErrors = {},
+  previewVoiceRateById = {},
   forceShowScrollToBottom = false,
   onLoadOlder,
   onRetryMessage,
   onOpenRecovery,
+  onReply,
+  onEdit,
+  onDelete,
+  onToggleReaction,
+  onOpenLightbox,
+  onRequestTranscribe,
+  onDropFile,
   onBottomStateChange,
 }: MessageListProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isAtBottomRef = useRef(true);
   const initialScrolledRef = useRef(false);
-  const prevScrollMetricsRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(
-    null,
-  );
+  const prevScrollMetricsRef = useRef<{
+    scrollHeight: number;
+    scrollTop: number;
+  } | null>(null);
   const prevLastMessageIdRef = useRef<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
   const [showFab, setShowFab] = useState(false);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const groups = useMemo(() => groupByDate(messages), [messages]);
+
+  // Reset scroll tracking when switching rooms
+  useEffect(() => {
+    initialScrolledRef.current = false;
+    isAtBottomRef.current = true;
+    prevScrollMetricsRef.current = null;
+    prevLastMessageIdRef.current = null;
+    setShowFab(false);
+    setHighlightedId(null);
+  }, [roomId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const jumpToMessage = useCallback((eventId: string) => {
+    const el = document.getElementById(`msg-${eventId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedId(eventId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedId(null);
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    if (activeSearchMessageId) {
+      jumpToMessage(activeSearchMessageId);
+    }
+  }, [activeSearchMessageId, jumpToMessage]);
 
   const scrollToBottom = useCallback((smooth: boolean) => {
     const el = containerRef.current;
@@ -78,12 +161,15 @@ export function MessageList({
 
     setShowFab(distanceFromBottom > FAB_SHOW_THRESHOLD);
 
-    if (el.scrollTop <= TOP_LOAD_THRESHOLD && hasMoreHistory && !isLoadingHistory) {
+    if (
+      el.scrollTop <= TOP_LOAD_THRESHOLD &&
+      hasMoreHistory &&
+      !isLoadingHistory
+    ) {
       void triggerLoadOlder();
     }
   }, [hasMoreHistory, isLoadingHistory, onBottomStateChange, triggerLoadOlder]);
 
-  // Preserve scroll position when older messages are prepended, or auto-scroll on new messages
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -130,8 +216,36 @@ export function MessageList({
     };
   }, [onBottomStateChange]);
 
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!onDropFile) return;
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      setIsDraggingFile(true);
+    }
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setIsDraggingFile(false);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    setIsDraggingFile(false);
+    if (!onDropFile) return;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      e.preventDefault();
+      onDropFile(file);
+    }
+  };
+
   return (
-    <div className="relative flex-1 min-h-0 flex flex-col">
+    <div
+      className="relative flex-1 min-h-0 flex flex-col chat-canvas-bg"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <div
         ref={containerRef}
         onScroll={handleScroll}
@@ -148,7 +262,9 @@ export function MessageList({
               onClick={() => void triggerLoadOlder()}
               className="min-h-11 px-4 rounded-xl text-[13px] leading-[18px] font-medium text-accent-text hover:bg-surface disabled:opacity-50 transition-colors cursor-pointer"
             >
-              {isLoadingHistory ? 'Загрузка истории…' : 'Загрузить более ранние сообщения'}
+              {isLoadingHistory
+                ? 'Загрузка истории…'
+                : 'Загрузить более ранние сообщения'}
             </button>
           </div>
         )}
@@ -174,7 +290,8 @@ export function MessageList({
               Чат защищён сквозным шифрованием
             </p>
             <p className="mt-1 text-[13px] leading-[18px] text-text-secondary max-w-[280px]">
-              Сообщения видны только вам и вашему собеседнику. Напишите первое сообщение ниже.
+              Сообщения, фото и голосовые видны только участникам чата. Напишите
+              первое сообщение ниже.
             </p>
           </div>
         ) : (
@@ -191,11 +308,26 @@ export function MessageList({
                 return (
                   <MessageBubble
                     key={msg.id}
+                    client={client}
                     message={msg}
                     isFirstInSeries={isFirstInSeries}
                     isLastInSeries={isLastInSeries}
+                    isGroupChat={isGroupChat}
+                    searchQuery={searchQuery}
+                    isHighlighted={highlightedId === msg.id}
+                    isActiveSearchMatch={activeSearchMessageId === msg.id}
+                    transcribeState={transcribeStates[msg.id]}
+                    transcribeError={transcribeErrors[msg.id]}
+                    initialVoiceRate={previewVoiceRateById[msg.id]}
                     onRetry={onRetryMessage}
                     onOpenRecovery={onOpenRecovery}
+                    onReply={onReply}
+                    onEdit={onEdit}
+                    onDelete={onDelete}
+                    onToggleReaction={onToggleReaction}
+                    onJumpToMessage={jumpToMessage}
+                    onOpenLightbox={onOpenLightbox}
+                    onRequestTranscribe={onRequestTranscribe}
                   />
                 );
               })}
@@ -205,6 +337,18 @@ export function MessageList({
 
         <TypingIndicator visible={isPartnerTyping} />
       </div>
+
+      {/* Drag & drop overlay */}
+      {isDraggingFile && (
+        <div className="pointer-events-none absolute inset-3 z-30 rounded-2xl border-2 border-dashed border-accent-text bg-canvas/85 backdrop-blur-sm flex flex-col items-center justify-center text-center animate-pop-in">
+          <p className="text-[16px] font-semibold text-text-primary">
+            Отпустите файл для отправки
+          </p>
+          <p className="mt-1 text-[13px] text-text-secondary">
+            Будет зашифрован E2EE до загрузки на сервер
+          </p>
+        </div>
+      )}
 
       <ScrollToBottom
         visible={forceShowScrollToBottom || showFab}

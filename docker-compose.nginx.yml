@@ -1,5 +1,5 @@
 # Режим с существующим системным nginx на хосте (порты 80/443 заняты хостовым nginx).
-# Synapse слушает только loopback 127.0.0.1:8008; PostgreSQL и Sygnal — только внутри Docker-сети gaziva.
+# Synapse (8008) и Whisper (8009) слушают только loopback 127.0.0.1; PostgreSQL и Sygnal — только внутри Docker-сети gaziva.
 
 networks:
   gaziva:
@@ -50,3 +50,29 @@ services:
       - ./infra/sygnal:/sygnal:ro
     networks:
       - gaziva
+
+  whisper:
+    build: ./infra/whisper
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8009:8009"
+    environment:
+      SYNAPSE_INTERNAL_URL: http://synapse:8008
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-2}
+      MAX_AUDIO_BYTES: ${MAX_AUDIO_BYTES:-20971520}
+    tmpfs:
+      - /tmp:size=64m
+    volumes:
+      - ./data/whisper-cache:/home/app/.cache
+    depends_on:
+      - synapse
+    networks:
+      - gaziva
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8009/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

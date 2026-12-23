@@ -1,7 +1,11 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { initTheme } from './lib/theme';
 import './index.css';
+
+// Apply stored theme before first paint to prevent theme flash
+initTheme();
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {

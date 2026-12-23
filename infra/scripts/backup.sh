@@ -13,6 +13,8 @@ chmod 700 backups
 ts="$(date +%F)"
 DB_DUMP="backups/db-${ts}.dump"
 CONF_ARCHIVE="backups/conf-${ts}.tgz"
+MEDIA_ARCHIVE="backups/media-${ts}.tgz"
+BACKUP_MEDIA_STORE="${BACKUP_MEDIA_STORE:-1}"
 
 shopt -s nullglob
 SIGNING_KEYS=(infra/synapse/*.signing.key)
@@ -38,7 +40,7 @@ for path in "${REQUIRED_PATHS[@]}"; do
   fi
 done
 
-echo "[1/3] Создание дампа PostgreSQL -> ${DB_DUMP}"
+echo "[1/4] Создание дампа PostgreSQL -> ${DB_DUMP}"
 docker compose exec -T postgres pg_dump -U synapse -Fc synapse > "${DB_DUMP}"
 
 TAR_ITEMS=(
@@ -53,10 +55,24 @@ if [[ -f "infra/synapse/log.config" ]]; then
   TAR_ITEMS+=("infra/synapse/log.config")
 fi
 
-echo "[2/3] Архивация ключей и конфигураций -> ${CONF_ARCHIVE}"
+echo "[2/4] Архивация ключей и конфигураций -> ${CONF_ARCHIVE}"
 tar czf "${CONF_ARCHIVE}" "${TAR_ITEMS[@]}"
 
-echo "[3/3] Ротация бэкапов старше 14 дней"
+CREATED_FILES=("${DB_DUMP}" "${CONF_ARCHIVE}")
+
+if [[ "${BACKUP_MEDIA_STORE}" == "1" ]]; then
+  if [[ -d "infra/synapse/media_store" ]] && [[ -n "$(ls -A infra/synapse/media_store 2>/dev/null)" ]]; then
+    echo "[3/4] Архивация медиа-хранилища Synapse (зашифрованные вложения и голосовые) -> ${MEDIA_ARCHIVE}"
+    tar czf "${MEDIA_ARCHIVE}" infra/synapse/media_store
+    CREATED_FILES+=("${MEDIA_ARCHIVE}")
+  else
+    echo "[3/4] Пропуск медиа-хранилища: infra/synapse/media_store отсутствует или пуста."
+  fi
+else
+  echo "[3/4] Пропуск медиа-хранилища (BACKUP_MEDIA_STORE=${BACKUP_MEDIA_STORE})."
+fi
+
+echo "[4/4] Ротация бэкапов старше 14 дней"
 find backups -maxdepth 1 -type f -mtime +14 -delete
 
-echo "Бэкап завершён: ${DB_DUMP}, ${CONF_ARCHIVE}"
+echo "Бэкап завершён: ${CREATED_FILES[*]}"

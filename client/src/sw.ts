@@ -14,10 +14,13 @@ interface GazivaNotificationOptions extends NotificationOptions {
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 
-// Explicitly bypass cache for all Matrix & Synapse API endpoints — never cache messages or keys.
+// Explicitly bypass cache for all Matrix, Synapse, and Gaziva API (/api/*) endpoints —
+// never cache messages, keys, media, or Whisper STT audio/transcripts.
 registerRoute(
   ({ url }) =>
-    url.pathname.startsWith('/_matrix/') || url.pathname.startsWith('/_synapse/'),
+    url.pathname.startsWith('/_matrix/') ||
+    url.pathname.startsWith('/_synapse/') ||
+    url.pathname.startsWith('/api/'),
   ({ request }) => fetch(request),
 );
 

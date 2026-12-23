@@ -23,6 +23,15 @@
 		reverse_proxy synapse:8008
 	}
 
+	# Whisper STT-транскрибатор (внутренний сервис, токен проверяется через Synapse whoami)
+	handle /api/transcribe {
+		reverse_proxy whisper:8009 {
+			transport http {
+				response_header_timeout 120s
+			}
+		}
+	}
+
 	# SPA-клиент Gaziva
 	handle {
 		root * /srv/client
@@ -34,7 +43,7 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 	}
 
 	# Запрещаем кэшировать service worker и точку входа SPA

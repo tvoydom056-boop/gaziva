@@ -11,15 +11,26 @@
 ## Что потребуется
 
 1. Чистый Linux-сервер с установленными `docker` и `docker compose` (v2).
-2. Настроенная DNS A-запись домена `DOMAIN` на IP нового сервера и открытые порты `22`, `80`, `443` (TCP и UDP). Порты `5432`, `8008`, `5000`, `8448` должны быть закрыты снаружи.
-3. Два файла бэкапа за одну дату:
+2. Настроенная DNS A-запись домена `DOMAIN` на IP нового сервера и открытые порты `22`, `80`, `443` (TCP и UDP). Порты `5432`, `8008`, `8009`, `5000`, `8448` должны быть закрыты снаружи.
+3. Файлы бэкапа за одну дату:
    - `backups/db-YYYY-MM-DD.dump` — бинарный дамп PostgreSQL (`pg_dump -Fc`);
-   - `backups/conf-YYYY-MM-DD.tgz` — архив с `infra/synapse/*.signing.key`, `infra/synapse/homeserver.yaml`, `infra/sygnal/sygnal.yaml`, `infra/sygnal/secrets/vapid_private.pem`, `.env` (и `infra/synapse/log.config`).
+   - `backups/conf-YYYY-MM-DD.tgz` — архив с `infra/synapse/*.signing.key`, `infra/synapse/homeserver.yaml`, `infra/sygnal/sygnal.yaml`, `infra/sygnal/secrets/vapid_private.pem`, `.env` (и `infra/synapse/log.config`);
+   - `backups/media-YYYY-MM-DD.tgz` *(опционально, создаётся автоматически если `infra/synapse/media_store` не пуста)* — архив медиа-хранилища Synapse с зашифрованными вложениями, голосовыми сообщениями и аватарами.
 4. Ключ восстановления E2EE (Recovery Key) одного из пользователей — для финальной проверки расшифровки старой истории.
 
 ---
 
-## Шаг 1. Подготовка репозитория и распаковка конфигураций
+## Стратегия бэкапа `media_store`
+
+В Gaziva v2 все фото, файлы и голосовые сообщения хранятся в `infra/synapse/media_store` в виде зашифрованных бинарных блобов (`application/octet-stream`, AES-CTR-256).
+
+- Скрипт [`infra/scripts/backup.sh`](./scripts/backup.sh) по умолчанию (`BACKUP_MEDIA_STORE=1`) архивирует `infra/synapse/media_store` в `backups/media-YYYY-MM-DD.tgz` (если директория существует и не пуста) и ротирует архивы старше 14 дней вместе с дампами БД.
+- Если объём `media_store` вырастет и ежедневная полная архивация станет тяжёлой, можно отключить архивацию в `backup.sh` через `BACKUP_MEDIA_STORE=0` и выгружать `infra/synapse/media_store` инкрементально через `rsync` / `rclone` на внешнее хранилище.
+- Кэш модели Whisper (`data/whisper-cache/`) бэкапить не нужно — при запуске контейнера `whisper` веса модели скачиваются повторно автоматически.
+
+---
+
+## Шаг 1. Подготовка репозитория и распаковка конфигураций и медиа
 
 ```bash
 git clone <url-репозитория> gaziva
@@ -31,9 +42,17 @@ cd gaziva
 ```bash
 mkdir -p backups
 chmod 700 backups
-# (скопируй db-YYYY-MM-DD.dump и conf-YYYY-MM-DD.tgz в ./backups/)
+# (скопируй db-YYYY-MM-DD.dump, conf-YYYY-MM-DD.tgz и при наличии media-YYYY-MM-DD.tgz в ./backups/)
 
 tar xzf backups/conf-YYYY-MM-DD.tgz
+```
+
+Если есть архив медиа-хранилища (`backups/media-YYYY-MM-DD.tgz`), распакуй его в корень репозитория (архив содержит относительный путь `infra/synapse/media_store`):
+
+```bash
+if [[ -f backups/media-YYYY-MM-DD.tgz ]]; then
+  tar xzf backups/media-YYYY-MM-DD.tgz
+fi
 ```
 
 Проверь, что все критичные файлы на месте и имеют корректные права доступа:
@@ -48,7 +67,7 @@ chmod 700 infra/sygnal/secrets
 Убедись, что:
 - `server_name` в `infra/synapse/homeserver.yaml` в точности совпадает с `DOMAIN` в `.env`;
 - `signing_key_path` указывает на существующий файл `/data/<DOMAIN>.signing.key`;
-- `infra/synapse/*.signing.key` доступен на чтение пользователю контейнера Synapse (обычно UID `991`, права `640` или `600` с владельцем `991:991`, если Synapse запускается не от root).
+- `infra/synapse/*.signing.key` и `infra/synapse/media_store` доступны пользователю контейнера Synapse (обычно UID `991`: `chown -R 991:991 infra/synapse/media_store`, если Synapse запускается не от root).
 
 ---
 
@@ -95,17 +114,17 @@ docker compose exec -T postgres psql -U synapse -d synapse -c "\dt" \
 
 Если в репозитории ещё нет собранного фронтенда `client/dist/`, скопируй готовый `client/dist/` (собранный с тем же `VAPID_PUBLIC_KEY` из `.env`) или собери клиент.
 
-Запусти весь стек:
+Запусти весь стек (с пересборкой образа `whisper` при первом запуске):
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 docker compose ps
 ```
 
-Убедись, что все 4 сервиса (`postgres`, `synapse`, `sygnal`, `caddy`) находятся в состоянии `Up` / `healthy`, а в логах `synapse` нет ошибок подписи или подключения к БД:
+Убедись, что все сервисы (`postgres`, `synapse`, `sygnal`, `whisper`, `caddy` — или без `caddy` в режиме `docker-compose.nginx.yml`) находятся в состоянии `Up` / `healthy`, а в логах нет ошибок подписи или подключения к БД:
 
 ```bash
-docker compose logs --tail=50 synapse sygnal caddy
+docker compose logs --tail=50 synapse sygnal whisper caddy
 ```
 
 Выполни автоматическую smoke-проверку:
@@ -119,19 +138,20 @@ docker compose logs --tail=50 synapse sygnal caddy
 - `/_matrix/client/v3/register` → `403`;
 - `/_synapse/admin/v1/server_version` → `404`;
 - `/_matrix/federation/v1/version` → `404`;
-- CSP содержит `'wasm-unsafe-eval'` без `'unsafe-eval'`, на `/sw.js` и `/index.html` установлен `Cache-Control: no-cache`;
+- `POST /api/transcribe` без токена → `401`;
+- CSP содержит `'wasm-unsafe-eval'` и `media-src 'self' blob:` без `'unsafe-eval'`, на `/sw.js` и `/index.html` установлен `Cache-Control: no-cache`;
 - в `event_json` нет открытого текста пробной фразы (`0`).
 
 ---
 
-## Шаг 5. Проверка истории сообщений с ключом восстановления
+## Шаг 5. Проверка истории сообщений и медиа с ключом восстановления
 
 1. Открой `https://<DOMAIN>/` в новом приватном окне браузера (или подключись через Element Web к `https://<DOMAIN>`).
 2. Войди под одной из существующих учётных записей (новое устройство).
 3. Введи свой **ключ восстановления (Recovery Key)** из 4S / Key Backup.
 4. Убедись, что:
-   - отображается приватная зашифрованная комната **Gaziva** с обоими участниками;
-   - старые сообщения расшифровываются и читаются без заглушек «Не удалось расшифровать»;
+   - отображаются зашифрованные комнаты и «Избранное»;
+   - старые текстовые сообщения, фото и голосовые сообщения (если восстанавливался `media_store`) расшифровываются и воспроизводятся без ошибок;
    - новые сообщения отправляются и доходят в обе стороны;
    - Web Push уведомления приходят на заблокированный телефон (при необходимости перевключи пуши в настройках).
 

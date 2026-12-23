@@ -3,113 +3,65 @@ import {
   EventTimeline,
   EventType,
   MatrixEventEvent,
+  MsgType,
+  RelationType,
   RoomEvent,
   type MatrixClient,
   type MatrixEvent,
   type Room,
 } from 'matrix-js-sdk';
 import {
-  computeMessageStatus,
-  type OutgoingMessageStatus,
-} from '../lib/messageStatus';
+  isAutoTranscribeEnabled,
+  playIncomingMessageSound,
+} from '../lib/sound';
+import {
+  aggregateTimelineEvents,
+  type TimelineEventLike,
+  type TimelineMessage,
+} from '../lib/timelineAggregator';
+import type { VoiceRecordingResult } from '../lib/voiceRecorder';
+import {
+  downloadAndDecryptBlobUrl,
+  sendEncryptedFile,
+  sendEncryptedImage,
+  sendEncryptedVoice,
+} from '../matrix/media';
+import {
+  publishTranscriptEvent,
+  transcribeAudioBlob,
+} from '../matrix/transcribe';
 
-export interface TimelineMessage {
-  id: string;
-  senderId: string;
-  body: string;
-  timestamp: number;
-  isOwn: boolean;
-  status: OutgoingMessageStatus | null;
-  isUndecryptable: boolean;
-  rawEvent?: MatrixEvent;
-}
+export type { TimelineMessage } from '../lib/timelineAggregator';
+
+export type TranscribeState = 'idle' | 'loading' | 'error';
 
 export interface UseTimelineResult {
   messages: TimelineMessage[];
   hasMoreHistory: boolean;
   isLoadingHistory: boolean;
   unreadCount: number;
+  transcribeStates: Record<string, TranscribeState>;
+  transcribeErrors: Record<string, string>;
   loadOlder: () => Promise<boolean>;
-  sendMessage: (text: string) => Promise<void>;
+  sendMessage: (text: string, replyToEventId?: string) => Promise<void>;
+  editMessage: (eventId: string, newText: string) => Promise<void>;
+  deleteMessage: (eventId: string) => Promise<void>;
+  toggleReaction: (eventId: string, emoji: string) => Promise<void>;
+  sendImage: (file: File, caption?: string, replyToEventId?: string) => Promise<void>;
+  sendFile: (file: File, caption?: string, replyToEventId?: string) => Promise<void>;
+  sendVoice: (
+    recording: VoiceRecordingResult,
+    replyToEventId?: string,
+  ) => Promise<void>;
+  transcribeVoiceMessage: (message: TimelineMessage) => Promise<void>;
   retryMessage: (message: TimelineMessage) => Promise<void>;
   markAsRead: (isAtBottom: boolean) => void;
 }
 
-function mapEventToMessage(
-  event: MatrixEvent,
-  myUserId: string,
-  partnerUserId: string | null,
-  room: Room,
-): TimelineMessage | null {
-  if (event.isRedacted()) {
-    return null;
-  }
-
-  const eventType = event.getType();
-  const isDecryptionFailure = event.isDecryptionFailure();
-  const isStillEncrypted = eventType === EventType.RoomMessageEncrypted;
-
-  if (!isDecryptionFailure && !isStillEncrypted && eventType !== EventType.RoomMessage) {
-    return null;
-  }
-
-  const senderId = event.getSender() ?? '';
-  const isOwn = senderId === myUserId;
-  const eventId = event.getId() ?? event.getTxnId() ?? `${senderId}-${event.getTs()}`;
-
-  if (isDecryptionFailure || isStillEncrypted) {
-    return {
-      id: eventId,
-      senderId,
-      body: '',
-      timestamp: event.getTs() || Date.now(),
-      isOwn,
-      status: computeMessageStatus({
-        isOwn,
-        sdkStatus: event.status,
-        isReadByPartner: false,
-      }),
-      isUndecryptable: true,
-      rawEvent: event,
-    };
-  }
-
-  const content = event.getContent() as { msgtype?: string; body?: unknown };
-  const body = typeof content.body === 'string' ? content.body : '';
-  if (!body) {
-    return null;
-  }
-
-  const realEventId = event.getId();
-  const isReadByPartner = Boolean(
-    isOwn &&
-      partnerUserId &&
-      realEventId &&
-      !realEventId.startsWith('~') &&
-      room.hasUserReadEvent(partnerUserId, realEventId),
-  );
-
-  return {
-    id: eventId,
-    senderId,
-    body,
-    timestamp: event.getTs() || Date.now(),
-    isOwn,
-    status: computeMessageStatus({
-      isOwn,
-      sdkStatus: event.status,
-      isReadByPartner,
-    }),
-    isUndecryptable: false,
-    rawEvent: event,
-  };
-}
-
-function collectRoomMessages(
-  room: Room,
-  myUserId: string,
-  partnerUserId: string | null,
-): TimelineMessage[] {
+function collectRoomEvents(room: Room): {
+  events: TimelineEventLike[];
+  rawById: Map<string, MatrixEvent>;
+} {
   const liveEvents = room.getLiveTimeline().getEvents();
   const pendingEvents = room.getPendingEvents();
 
@@ -130,15 +82,28 @@ function collectRoomMessages(
     combined.push(ev);
   }
 
-  const mapped: TimelineMessage[] = [];
+  const rawById = new Map<string, MatrixEvent>();
+  const events: TimelineEventLike[] = [];
+
   for (const ev of combined) {
-    const msg = mapEventToMessage(ev, myUserId, partnerUserId, room);
-    if (msg) {
-      mapped.push(msg);
-    }
+    const id =
+      ev.getId() ??
+      ev.getTxnId() ??
+      `${ev.getSender() ?? 'unknown'}-${ev.getTs()}`;
+    rawById.set(id, ev);
+    events.push({
+      id,
+      type: ev.getType(),
+      senderId: ev.getSender() ?? '',
+      timestamp: ev.getTs() || Date.now(),
+      content: (ev.getContent() ?? {}) as Record<string, unknown>,
+      isRedacted: ev.isRedacted(),
+      isDecryptionFailure: ev.isDecryptionFailure(),
+      sdkStatus: ev.status,
+    });
   }
 
-  return mapped;
+  return { events, rawById };
 }
 
 function countUnreadIncoming(
@@ -149,9 +114,8 @@ function countUnreadIncoming(
   let count = 0;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
-    if (!msg || msg.isOwn) continue;
-    const evId = msg.rawEvent?.getId();
-    if (evId && room.hasUserReadEvent(myUserId, evId)) {
+    if (!msg || msg.isOwn || msg.isDeleted) continue;
+    if (room.hasUserReadEvent(myUserId, msg.id)) {
       break;
     }
     count += 1;
@@ -163,83 +127,163 @@ export function useTimeline(
   client: MatrixClient | null,
   room: Room | null,
   partnerUserId: string | null,
+  options: { isSavedRoom?: boolean } = {},
 ): UseTimelineResult {
   const [messages, setMessages] = useState<TimelineMessage[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [transcribeStates, setTranscribeStates] = useState<
+    Record<string, TranscribeState>
+  >({});
+  const [transcribeErrors, setTranscribeErrors] = useState<
+    Record<string, string>
+  >({});
 
+  const rawByIdRef = useRef<Map<string, MatrixEvent>>(new Map());
   const lastReceiptEventIdRef = useRef<string | null>(null);
   const loadingHistoryRef = useRef(false);
+  const seenIncomingIdsRef = useRef<Set<string>>(new Set());
+  const initializedRoomIdRef = useRef<string | null>(null);
+  const attemptedAutoTranscribeRef = useRef<Set<string>>(new Set());
 
-  const syncFromRoom = useCallback(() => {
-    if (!client || !room) {
-      setMessages([]);
-      setHasMoreHistory(false);
-      setUnreadCount(0);
-      return;
-    }
+  const roomId = room?.roomId ?? null;
 
-    const myUserId = client.getUserId() ?? '';
-    const nextMessages = collectRoomMessages(room, myUserId, partnerUserId);
-    setMessages(nextMessages);
+  const syncFromRoom = useCallback(
+    (allowSound = false) => {
+      if (!client || !room) {
+        setMessages([]);
+        setHasMoreHistory(false);
+        setUnreadCount(0);
+        rawByIdRef.current = new Map();
+        return;
+      }
 
-    const backToken = room
-      .getLiveTimeline()
-      .getPaginationToken(EventTimeline.BACKWARDS);
-    setHasMoreHistory(backToken !== null);
+      const myUserId = client.getUserId() ?? '';
+      const { events, rawById } = collectRoomEvents(room);
+      rawByIdRef.current = rawById;
 
-    const unread = countUnreadIncoming(nextMessages, myUserId, room);
-    setUnreadCount(unread);
+      const resolveSenderName = (uid: string): string => {
+        const member = room.getMember(uid);
+        if (member?.rawDisplayName && member.rawDisplayName !== uid) {
+          return member.rawDisplayName;
+        }
+        const user = client.getUser(uid);
+        if (user?.displayName && user.displayName !== uid) {
+          return user.displayName;
+        }
+        return uid.replace(/^@/, '').split(':')[0] || uid;
+      };
 
-    document.title = unread > 0 ? `(${unread}) Gaziva` : 'Gaziva';
-    if (unread > 0 && typeof navigator.setAppBadge === 'function') {
-      void navigator.setAppBadge(unread).catch(() => {});
-    } else if (unread === 0 && typeof navigator.clearAppBadge === 'function') {
-      void navigator.clearAppBadge().catch(() => {});
-    }
-  }, [client, room, partnerUserId]);
+      const isEventReadByOthers = (eventId: string): boolean => {
+        if (partnerUserId) {
+          return room.hasUserReadEvent(partnerUserId, eventId);
+        }
+        const members = room.getJoinedMembers();
+        return members.some(
+          (m) => m.userId !== myUserId && room.hasUserReadEvent(m.userId, eventId),
+        );
+      };
+
+      const nextMessages = aggregateTimelineEvents(events, {
+        myUserId,
+        resolveSenderName,
+        isEventReadByOthers,
+      });
+
+      // Sound notification strictly for brand-new incoming messages after initial sync
+      const isRoomInitialized = initializedRoomIdRef.current === room.roomId;
+      let hasNewIncoming = false;
+      for (const msg of nextMessages) {
+        if (!msg.isOwn && !msg.isDeleted) {
+          if (!seenIncomingIdsRef.current.has(msg.id)) {
+            seenIncomingIdsRef.current.add(msg.id);
+            if (isRoomInitialized && allowSound && !options.isSavedRoom) {
+              hasNewIncoming = true;
+            }
+          }
+        }
+      }
+      if (!isRoomInitialized) {
+        initializedRoomIdRef.current = room.roomId;
+      }
+      if (hasNewIncoming) {
+        playIncomingMessageSound();
+      }
+
+      setMessages(nextMessages);
+
+      const backToken = room
+        .getLiveTimeline()
+        .getPaginationToken(EventTimeline.BACKWARDS);
+      setHasMoreHistory(backToken !== null);
+
+      const unread = options.isSavedRoom
+        ? 0
+        : countUnreadIncoming(nextMessages, myUserId, room);
+      setUnreadCount(unread);
+    },
+    [client, room, partnerUserId, options.isSavedRoom],
+  );
+
+  // Reset per-room refs when switching rooms
+  useEffect(() => {
+    lastReceiptEventIdRef.current = null;
+    loadingHistoryRef.current = false;
+    seenIncomingIdsRef.current = new Set();
+    initializedRoomIdRef.current = null;
+    setTranscribeStates({});
+    setTranscribeErrors({});
+    syncFromRoom(false);
+  }, [roomId, syncFromRoom]);
 
   useEffect(() => {
-    syncFromRoom();
     if (!client || !room) return;
 
     const onRoomTimeline = (
       _event: MatrixEvent,
       targetRoom: Room | undefined,
+      toStartOfTimeline?: boolean,
     ) => {
       if (targetRoom?.roomId === room.roomId) {
-        syncFromRoom();
+        syncFromRoom(!toStartOfTimeline);
       }
     };
 
     const onLocalEcho = (_event: MatrixEvent, targetRoom: Room) => {
       if (targetRoom.roomId === room.roomId) {
-        syncFromRoom();
+        syncFromRoom(false);
       }
     };
 
     const onReceipt = (_event: MatrixEvent, targetRoom: Room) => {
       if (targetRoom.roomId === room.roomId) {
-        syncFromRoom();
+        syncFromRoom(false);
+      }
+    };
+
+    const onRedaction = (_event: MatrixEvent, targetRoom: Room) => {
+      if (targetRoom.roomId === room.roomId) {
+        syncFromRoom(false);
       }
     };
 
     const onTimelineReset = (targetRoom: Room | undefined) => {
       if (targetRoom?.roomId === room.roomId) {
-        syncFromRoom();
+        syncFromRoom(false);
       }
     };
 
     const onDecrypted = (event: MatrixEvent) => {
       if (event.getRoomId() === room.roomId) {
-        syncFromRoom();
+        syncFromRoom(true);
       }
     };
 
     client.on(RoomEvent.Timeline, onRoomTimeline);
     client.on(RoomEvent.LocalEchoUpdated, onLocalEcho);
     client.on(RoomEvent.Receipt, onReceipt);
+    client.on(RoomEvent.Redaction, onRedaction);
     client.on(RoomEvent.TimelineReset, onTimelineReset);
     client.on(MatrixEventEvent.Decrypted, onDecrypted);
 
@@ -247,10 +291,93 @@ export function useTimeline(
       client.off(RoomEvent.Timeline, onRoomTimeline);
       client.off(RoomEvent.LocalEchoUpdated, onLocalEcho);
       client.off(RoomEvent.Receipt, onReceipt);
+      client.off(RoomEvent.Redaction, onRedaction);
       client.off(RoomEvent.TimelineReset, onTimelineReset);
       client.off(MatrixEventEvent.Decrypted, onDecrypted);
     };
   }, [client, room, syncFromRoom]);
+
+  const transcribeVoiceMessage = useCallback(
+    async (message: TimelineMessage) => {
+      if (!client || !room || message.kind !== 'voice' || !message.media?.file) {
+        return;
+      }
+      if (message.id.startsWith('~')) return;
+
+      attemptedAutoTranscribeRef.current.add(message.id);
+      setTranscribeStates((prev) => ({ ...prev, [message.id]: 'loading' }));
+      setTranscribeErrors((prev) => {
+        const next = { ...prev };
+        delete next[message.id];
+        return next;
+      });
+
+      let handle: { revoke: () => void; blob: Blob } | null = null;
+      try {
+        handle = await downloadAndDecryptBlobUrl(
+          client,
+          message.media.file,
+          message.media.mimeType,
+        );
+        const result = await transcribeAudioBlob(client, handle.blob);
+        if (!result.text) {
+          throw new Error('Речь не распознана');
+        }
+        await publishTranscriptEvent(
+          client,
+          room.roomId,
+          message.id,
+          result.text,
+          result.language,
+        );
+        setTranscribeStates((prev) => ({ ...prev, [message.id]: 'idle' }));
+        syncFromRoom(false);
+      } catch (err) {
+        setTranscribeStates((prev) => ({ ...prev, [message.id]: 'error' }));
+        setTranscribeErrors((prev) => ({
+          ...prev,
+          [message.id]:
+            err instanceof Error ? err.message : 'Ошибка расшифровки',
+        }));
+      } finally {
+        handle?.revoke();
+      }
+    },
+    [client, room, syncFromRoom],
+  );
+
+  // Sequential auto-STT queue: max 1 active request at a time, limited to fresh
+  // voice messages (<= 10 min old, max 3 newest in timeline); older history uses manual button.
+  useEffect(() => {
+    if (!client || !room || !isAutoTranscribeEnabled()) return;
+
+    const hasActiveRequest = Object.values(transcribeStates).some(
+      (state) => state === 'loading',
+    );
+    if (hasActiveRequest) return;
+
+    const AUTO_TRANSCRIBE_MAX_AGE_MS = 10 * 60 * 1000;
+    const AUTO_TRANSCRIBE_MAX_RECENT_VOICES = 3;
+    const now = Date.now();
+
+    const recentVoices = messages
+      .filter((msg) => msg.kind === 'voice')
+      .slice(-AUTO_TRANSCRIBE_MAX_RECENT_VOICES);
+
+    const nextCandidate = recentVoices.find(
+      (msg) =>
+        !msg.transcript &&
+        !msg.id.startsWith('~') &&
+        Boolean(msg.media?.file) &&
+        now - msg.timestamp <= AUTO_TRANSCRIBE_MAX_AGE_MS &&
+        !attemptedAutoTranscribeRef.current.has(msg.id),
+    );
+
+    if (nextCandidate) {
+      attemptedAutoTranscribeRef.current.add(nextCandidate.id);
+      void transcribeVoiceMessage(nextCandidate);
+    }
+  }, [client, room, messages, transcribeStates, transcribeVoiceMessage]);
 
   const loadOlder = useCallback(async (): Promise<boolean> => {
     if (!client || !room || loadingHistoryRef.current) return false;
@@ -266,7 +393,7 @@ export function useTimeline(
     setIsLoadingHistory(true);
     try {
       await client.scrollback(room, 30);
-      syncFromRoom();
+      syncFromRoom(false);
       const nextToken = room
         .getLiveTimeline()
         .getPaginationToken(EventTimeline.BACKWARDS);
@@ -278,21 +405,150 @@ export function useTimeline(
   }, [client, room, syncFromRoom]);
 
   const sendMessage = useCallback(
-    async (text: string) => {
+    async (text: string, replyToEventId?: string) => {
       if (!client || !room) return;
       const trimmed = text.trim();
       if (!trimmed) return;
-      await client.sendTextMessage(room.roomId, trimmed);
-      syncFromRoom();
+
+      if (replyToEventId) {
+        await client.sendEvent(room.roomId, EventType.RoomMessage, {
+          msgtype: MsgType.Text,
+          body: trimmed,
+          'm.relates_to': {
+            'm.in_reply_to': {
+              event_id: replyToEventId,
+            },
+          },
+        });
+      } else {
+        await client.sendTextMessage(room.roomId, trimmed);
+      }
+      syncFromRoom(false);
+    },
+    [client, room, syncFromRoom],
+  );
+
+  const editMessage = useCallback(
+    async (eventId: string, newText: string) => {
+      if (!client || !room) return;
+      const trimmed = newText.trim();
+      if (!trimmed) return;
+
+      await client.sendEvent(room.roomId, EventType.RoomMessage, {
+        msgtype: MsgType.Text,
+        body: `* ${trimmed}`,
+        'm.new_content': {
+          msgtype: MsgType.Text,
+          body: trimmed,
+        },
+        'm.relates_to': {
+          rel_type: RelationType.Replace,
+          event_id: eventId,
+        },
+      });
+      syncFromRoom(false);
+    },
+    [client, room, syncFromRoom],
+  );
+
+  const deleteMessage = useCallback(
+    async (eventId: string) => {
+      if (!client || !room) return;
+      await client.redactEvent(room.roomId, eventId);
+      syncFromRoom(false);
+    },
+    [client, room, syncFromRoom],
+  );
+
+  const toggleReaction = useCallback(
+    async (eventId: string, emoji: string) => {
+      if (!client || !room) return;
+      const target = messages.find((m) => m.id === eventId);
+      const existing = target?.reactions?.find((r) => r.key === emoji);
+
+      if (existing?.reactedByMe && existing.myReactionEventId) {
+        await client.redactEvent(room.roomId, existing.myReactionEventId);
+      } else {
+        await client.sendEvent(room.roomId, EventType.Reaction, {
+          'm.relates_to': {
+            rel_type: RelationType.Annotation,
+            event_id: eventId,
+            key: emoji,
+          },
+        });
+      }
+      syncFromRoom(false);
+    },
+    [client, room, messages, syncFromRoom],
+  );
+
+  const sendImage = useCallback(
+    async (file: File, caption?: string, replyToEventId?: string) => {
+      if (!client || !room) return;
+      await sendEncryptedImage(client, room.roomId, file, caption, replyToEventId);
+      syncFromRoom(false);
+    },
+    [client, room, syncFromRoom],
+  );
+
+  const sendFile = useCallback(
+    async (file: File, caption?: string, replyToEventId?: string) => {
+      if (!client || !room) return;
+      await sendEncryptedFile(client, room.roomId, file, caption, replyToEventId);
+      syncFromRoom(false);
+    },
+    [client, room, syncFromRoom],
+  );
+
+  const sendVoice = useCallback(
+    async (recording: VoiceRecordingResult, replyToEventId?: string) => {
+      if (!client || !room) return;
+      const res = await sendEncryptedVoice(
+        client,
+        room.roomId,
+        recording,
+        replyToEventId,
+      );
+      syncFromRoom(false);
+
+      const voiceEventId = res.event_id;
+      if (voiceEventId && isAutoTranscribeEnabled()) {
+        attemptedAutoTranscribeRef.current.add(voiceEventId);
+        setTranscribeStates((prev) => ({ ...prev, [voiceEventId]: 'loading' }));
+        void transcribeAudioBlob(client, recording.blob)
+          .then(async (stt) => {
+            if (stt.text) {
+              await publishTranscriptEvent(
+                client,
+                room.roomId,
+                voiceEventId,
+                stt.text,
+                stt.language,
+              );
+            }
+            setTranscribeStates((prev) => ({ ...prev, [voiceEventId]: 'idle' }));
+            syncFromRoom(false);
+          })
+          .catch((err) => {
+            setTranscribeStates((prev) => ({ ...prev, [voiceEventId]: 'error' }));
+            setTranscribeErrors((prev) => ({
+              ...prev,
+              [voiceEventId]:
+                err instanceof Error ? err.message : 'Ошибка расшифровки',
+            }));
+          });
+      }
     },
     [client, room, syncFromRoom],
   );
 
   const retryMessage = useCallback(
     async (message: TimelineMessage) => {
-      if (!client || !room || !message.rawEvent) return;
-      await client.resendEvent(message.rawEvent, room);
-      syncFromRoom();
+      if (!client || !room) return;
+      const raw = rawByIdRef.current.get(message.id);
+      if (!raw) return;
+      await client.resendEvent(raw, room);
+      syncFromRoom(false);
     },
     [client, room, syncFromRoom],
   );
@@ -340,8 +596,17 @@ export function useTimeline(
     hasMoreHistory,
     isLoadingHistory,
     unreadCount,
+    transcribeStates,
+    transcribeErrors,
     loadOlder,
     sendMessage,
+    editMessage,
+    deleteMessage,
+    toggleReaction,
+    sendImage,
+    sendFile,
+    sendVoice,
+    transcribeVoiceMessage,
     retryMessage,
     markAsRead,
   };

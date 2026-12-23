@@ -49,7 +49,9 @@ check_status() {
 echo "=== 1. Проверка статуса контейнеров (docker compose ps) ==="
 docker compose ps
 
-for svc in postgres synapse sygnal caddy; do
+mapfile -t COMPOSE_SERVICES < <(docker compose config --services 2>/dev/null || printf '%s\n' postgres synapse sygnal whisper caddy)
+
+for svc in "${COMPOSE_SERVICES[@]}"; do
   cid="$(docker compose ps -q "${svc}")"
   if [[ -z "${cid}" ]]; then
     echo "[FAIL] Сервис ${svc} не запущен." >&2
@@ -71,12 +73,14 @@ check_status "Client versions" "GET" "${BASE_URL}/_matrix/client/versions" "200"
 check_status "Public register disabled" "POST" "${BASE_URL}/_matrix/client/v3/register" "403" "{}"
 check_status "Synapse admin blocked" "GET" "${BASE_URL}/_synapse/admin/v1/server_version" "404"
 check_status "Federation blocked" "GET" "${BASE_URL}/_matrix/federation/v1/version" "404"
+check_status "Whisper transcribe requires auth" "POST" "${BASE_URL}/api/transcribe" "401"
 
 echo "=== 3. Проверка заголовков безопасности (CSP и Cache-Control) ==="
 INDEX_HEADERS="$(curl -sS -I "${BASE_URL}/index.html")"
 if printf '%s' "${INDEX_HEADERS}" | grep -qi "wasm-unsafe-eval" \
-  && ! printf '%s' "${INDEX_HEADERS}" | grep -qi "'unsafe-eval'"; then
-  echo "[PASS] CSP содержит 'wasm-unsafe-eval' и не содержит 'unsafe-eval'"
+  && ! printf '%s' "${INDEX_HEADERS}" | grep -qi "'unsafe-eval'" \
+  && printf '%s' "${INDEX_HEADERS}" | grep -qi "media-src 'self' blob:"; then
+  echo "[PASS] CSP содержит 'wasm-unsafe-eval' и media-src 'self' blob:, без 'unsafe-eval'"
 else
   echo "[FAIL] Некорректный заголовок Content-Security-Policy на /index.html" >&2
   FAILED=1

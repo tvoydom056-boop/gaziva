@@ -1,17 +1,18 @@
 # Gaziva
 
-**Gaziva** — личный защищённый веб-мессенджер (PWA) на двоих поверх открытого протокола **Matrix**.
-Интерфейс написан на React + TypeScript + `matrix-js-sdk` (Rust Crypto / WASM), серверная часть — изолированный стек Docker Compose: **Synapse + PostgreSQL 16 + Sygnal (Web Push) + Caddy 2**.
+**Gaziva** — личный защищённый веб-мессенджер (PWA) поверх открытого протокола **Matrix**.
+Интерфейс написан на React + TypeScript + `matrix-js-sdk` (Rust Crypto / WASM), серверная часть — изолированный стек Docker Compose: **Synapse + PostgreSQL 16 + Sygnal (Web Push) + Whisper STT (`faster-whisper`) + Caddy 2** (или системный nginx через `docker-compose.nginx.yml`).
 
 ## Ключевые меры безопасности
 
 - **Закрытый сервер:** публичная регистрация (`enable_registration: false`), гостевой доступ, публичный каталог комнат, каталог пользователей и URL-превью полностью отключены.
 - **Без федерации:** `federation_domain_whitelist: []`, `trusted_key_servers: []`, порт `8448` отсутствует, `/_matrix/federation/*` возвращает `404`.
-- **Админ-API скрыт:** `/_synapse/admin/*` на уровне Caddy всегда возвращает `404`. Администрирование выполняется только локально через `docker compose exec`.
-- **E2EE по умолчанию:** шифрование Megolm включается при создании комнаты до первого сообщения (`encryption_enabled_by_default_for_room_type: all`).
+- **Админ-API скрыт:** `/_synapse/admin/*` на уровне Caddy/nginx всегда возвращает `404`. Администрирование выполняется только локально через `docker compose exec`.
+- **E2EE по умолчанию:** шифрование Megolm включается при создании комнаты до первого сообщения (`encryption_enabled_by_default_for_room_type: all`); фото, файлы и голосовые сообщения шифруются на клиенте (`EncryptedFile`, AES-CTR-256) до загрузки в Synapse (`max_upload_size: 50M`).
+- **Локальная расшифровка голосовых (Whisper STT):** сервис `whisper` работает на CPU (`faster-whisper`, модель `base`, `int8`) без внешних API. Каждый запрос `POST /api/transcribe` валидируется через внутренний Synapse `/_matrix/client/v3/account/whoami` до чтения тела (никогда не fail-open), ограничен 20 МБ, пишет аудио в `/tmp` (`tmpfs`) с безусловным удалением в `finally` и никогда не логирует токены, имена файлов и текст расшифровки.
 - **Приватные пуши:** `push.include_content: false` — текст сообщения никогда не уходит в push-службы Apple/Google/Mozilla; для доставки в Sygnal разрешена только внутренняя Docker-подсеть `172.30.0.0/24` (`ip_range_whitelist`).
-- **Строгие HTTP-заголовки:** HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, CSP с `script-src 'self' 'wasm-unsafe-eval'` (без `'unsafe-eval'`), `Cache-Control: no-cache` для `/sw.js` и `/index.html`.
-- **Только 80/443 наружу:** порты PostgreSQL (`5432`), Synapse (`8008`) и Sygnal (`5000`) наружу не пробрасываются.
+- **Строгие HTTP-заголовки:** HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, CSP с `script-src 'self' 'wasm-unsafe-eval'` (без `'unsafe-eval'`) и `media-src 'self' blob:`, `Cache-Control: no-cache` для `/sw.js` и `/index.html`.
+- **Только 80/443 наружу:** порты PostgreSQL (`5432`), Synapse (`8008`), Whisper (`8009`) и Sygnal (`5000`) наружу не пробрасываются (в режиме системного nginx `8008` и `8009` привязаны строго к `127.0.0.1`).
 
 ---
 
@@ -21,33 +22,42 @@
 gaziva/
 ├─ .env.example                      # Шаблон переменных окружения (секреты, DOMAIN, VAPID)
 ├─ .gitignore                        # Исключения для секретов, ключей, данных БД и артефактов
-├─ docker-compose.yml                # Стек: postgres, synapse, sygnal, caddy (подсеть 172.30.0.0/24)
+├─ docker-compose.yml                # Стек с Caddy: postgres, synapse, sygnal, whisper, caddy
+├─ docker-compose.nginx.yml          # Стек под системный nginx: 127.0.0.1:8008 и 127.0.0.1:8009
 ├─ README.md                         # Эта документация
 ├─ infra/
-│  ├─ RESTORE.md                     # Пошаговое восстановление сервера из бэкапа
+│  ├─ RESTORE.md                     # Пошаговое восстановление сервера из бэкапа (БД, ключи, media_store)
 │  ├─ caddy/
-│  │  └─ Caddyfile                   # HTTPS, роутинг Matrix/SPA, CSP, блокировка admin/federation
+│  │  └─ Caddyfile                   # HTTPS, роутинг Matrix/Whisper/SPA, CSP, блокировка admin/federation
+│  ├─ nginx/
+│  │  └─ gaziva.conf.template        # Шаблон vhost для системного nginx (50m upload, /api/transcribe -> 8009)
+│  ├─ whisper/
+│  │  ├─ Dockerfile                  # Python 3.11-slim + ffmpeg, непривилегированный пользователь app (uid 1000)
+│  │  ├─ requirements.txt            # FastAPI, uvicorn, python-multipart, httpx, faster-whisper
+│  │  ├─ app.py                      # POST /api/transcribe с проверкой Synapse whoami и tmpfs cleanup
+│  │  └─ test_app.py                 # 6+ unit-тестов безопасности и жизненного цикла временных файлов
 │  ├─ synapse/
-│  │  ├─ homeserver.yaml.template    # Шаблон конфигурации закрытого Synapse
+│  │  ├─ homeserver.yaml.template    # Шаблон конфигурации закрытого Synapse (max_upload_size: 50M)
 │  │  └─ log.config                  # Логирование уровня WARNING
 │  ├─ sygnal/
 │  │  └─ sygnal.yaml.template        # Шаблон Web Push шлюза Sygnal (sygnal.yaml генерируется на сервере)
 │  └─ scripts/
 │     ├─ gen-vapid.sh                # Генерация VAPID-ключа (prime256v1) и вывод base64url
 │     ├─ create-users.sh             # Интерактивное создание учётных записей (--no-admin)
-│     ├─ create-room.sh              # Создание единственной E2EE-комнаты и авто-join
-│     ├─ backup.sh                   # Ежедневный pg_dump + signing.key + конфиги (ротация 14 дн.)
-│     └─ smoke.sh                    # Автопроверка живости, закрытости, CSP и E2EE в БД
+│     ├─ create-room.sh              # Создание E2EE-комнаты и авто-join
+│     ├─ backup.sh                   # Ежедневный pg_dump + signing.key + конфиги + media_store (ротация 14 дн.)
+│     └─ smoke.sh                    # Автопроверка живости, закрытости, /api/transcribe -> 401, CSP и E2EE в БД
 └─ client/                           # Фронтенд-клиент (React 19, Vite, PWA, Rust Crypto)
 ```
 
 ---
 
-## Локальная разработка клиента (Windows)
+## Локальная разработка и проверки (Windows)
 
 > В Windows PowerShell 5.1 скрипт `npm.ps1` может блокироваться политикой выполнения — используйте `npm.cmd` и `npx.cmd`.
 
 ```powershell
+# Клиент
 cd client
 npm.cmd install
 npm.cmd run dev            # dev-сервер (подключается к Synapse по HTTPS)
@@ -56,6 +66,9 @@ npm.cmd run lint           # проверка ESLint
 npm.cmd run test           # unit-тесты (Vitest)
 npm.cmd run build          # production-сборка в client/dist (включая .wasm и sw.js)
 npx.cmd playwright test    # e2e-сценарии (два браузерных контекста)
+
+# Unit-тесты сервиса Whisper (из корня репозитория)
+python -X utf8 -m unittest -v infra/whisper/test_app.py
 ```
 
 ---
@@ -101,17 +114,20 @@ npx.cmd playwright test    # e2e-сценарии (два браузерных �
    ```
 
 5. **Сборка клиента (`client/dist`) и запуск стека:**
-   > Caddy раздаёт единый `client/dist` обоим пользователям (A и B), поэтому для production-сборки оставляй `VITE_PARTNER_USER_ID` пустым — клиент определяет собеседника автоматически из единственной комнаты. Переменная `VITE_PARTNER_USER_ID` опциональна и предназначена только для локальной dev-отладки.
+   > Для production-сборки оставляй `VITE_PARTNER_USER_ID` пустым.
 
    ```bash
-   # Собери client/dist с переменными VITE_MATRIX_BASE_URL, VITE_MATRIX_SERVER_NAME
-   # и VITE_VAPID_PUBLIC_KEY (из .env), оставив VITE_PARTNER_USER_ID пустым,
-   # и размести результат в ./client/dist
-   docker compose up -d
+   # Вариант A: встроенный Caddy (80/443 свободны)
+   docker compose up -d --build
    docker compose ps
+
+   # Вариант B: существующий системный nginx на хосте
+   # Отрендери infra/nginx/gaziva.conf.template -> /etc/nginx/sites-available/gaziva.conf (через envsubst '${DOMAIN}')
+   # и запусти:
+   docker compose -f docker-compose.nginx.yml up -d --build
    ```
 
-6. **Создание двух пользователей и приватной E2EE-комнаты:**
+6. **Создание пользователей и приватной E2EE-комнаты:**
    ```bash
    ./infra/scripts/create-users.sh <логин_A>
    ./infra/scripts/create-users.sh <логин_B>
@@ -138,6 +154,6 @@ npx.cmd playwright test    # e2e-сценарии (два браузерных �
 | [`infra/scripts/gen-vapid.sh`](./infra/scripts/gen-vapid.sh) | Генерирует приватный VAPID-ключ (`prime256v1`, `chmod 600`) и выводит 65-байтный публичный ключ в `base64url` |
 | [`infra/scripts/create-users.sh`](./infra/scripts/create-users.sh) | Создаёт обычного пользователя Synapse (`--no-admin`) с интерактивным вводом пароля |
 | [`infra/scripts/create-room.sh`](./infra/scripts/create-room.sh) | Создаёт зашифрованную комнату (`m.megolm.v1.aes-sha2`), приглашает собеседника, принимает приглашение и завершает временные сессии |
-| [`infra/scripts/backup.sh`](./infra/scripts/backup.sh) | Делает `pg_dump -Fc`, архивирует `*.signing.key`, `homeserver.yaml`, `sygnal.yaml`, `sygnal/secrets`, `.env`, удаляет копии старше 14 дней |
-| [`infra/scripts/smoke.sh`](./infra/scripts/smoke.sh) | Проверяет контейнеры, коды `200`/`403`/`404`, заголовки CSP/`no-cache` и отсутствие открытого текста в `event_json` |
-| [`infra/RESTORE.md`](./infra/RESTORE.md) | Пошаговое восстановление сервера с нуля из бэкапа (включая `*.signing.key` и проверку истории) |
+| [`infra/scripts/backup.sh`](./infra/scripts/backup.sh) | Делает `pg_dump -Fc`, архивирует `*.signing.key`, `homeserver.yaml`, `sygnal.yaml`, `sygnal/secrets`, `.env` и `media_store`, удаляет копии старше 14 дней |
+| [`infra/scripts/smoke.sh`](./infra/scripts/smoke.sh) | Проверяет контейнеры, коды `200`/`403`/`404`, `POST /api/transcribe` → `401`, заголовки CSP/`no-cache` и отсутствие открытого текста в `event_json` |
+| [`infra/RESTORE.md`](./infra/RESTORE.md) | Пошаговое восстановление сервера с нуля из бэкапа (включая `*.signing.key`, `media_store` и проверку истории) |
