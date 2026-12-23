@@ -1,0 +1,44 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Закрываем административный API Synapse снаружи
+	handle /_synapse/admin/* {
+		respond 404
+	}
+
+	# Закрываем federation API (федерация отключена)
+	handle /_matrix/federation/* {
+		respond 404
+	}
+
+	handle /_matrix/* {
+		reverse_proxy synapse:8008
+	}
+
+	handle /_synapse/client/* {
+		reverse_proxy synapse:8008
+	}
+
+	# SPA-клиент Gaziva
+	handle {
+		root * /srv/client
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+	}
+
+	# Запрещаем кэшировать service worker и точку входа SPA
+	header /sw.js Cache-Control "no-cache"
+	header /index.html Cache-Control "no-cache"
+	header / Cache-Control "no-cache"
+}

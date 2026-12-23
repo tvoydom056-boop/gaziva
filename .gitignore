@@ -1,0 +1,26 @@
+# Dependencies and build outputs
+node_modules/
+dist/
+
+# Environment and secrets
+.env
+.env.local
+.env.*.local
+client/.env
+client/.env.local
+infra/**/secrets/
+*.pem
+*.signing.key
+infra/synapse/homeserver.yaml
+infra/sygnal/sygnal.yaml
+
+# Runtime data and backups
+backups/
+data/
+infra/synapse/media_store/
+
+# OS and tooling artifacts
+.DS_Store
+Thumbs.db
+playwright-report/
+test-results/

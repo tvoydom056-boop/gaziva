@@ -1,0 +1,67 @@
+networks:
+  gaziva:
+    driver: bridge
+    ipam:
+      config:
+        # Фиксированная подсеть совпадает с ip_range_whitelist в homeserver.yaml
+        - subnet: 172.30.0.0/24
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: synapse
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    networks:
+      - gaziva
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synapse -d synapse"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  synapse:
+    image: ghcr.io/element-hq/synapse:v1.167.1
+    volumes:
+      - ./infra/synapse:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - gaziva
+    restart: unless-stopped
+
+  sygnal:
+    image: matrixdotorg/sygnal:v0.15.1
+    environment:
+      SYGNAL_CONF: /sygnal/sygnal.yaml
+    volumes:
+      - ./infra/sygnal:/sygnal:ro
+    networks:
+      - gaziva
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in .env}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./client/dist:/srv/client:ro
+      - ./data/caddy:/data
+    depends_on:
+      - synapse
+    networks:
+      - gaziva
+    restart: unless-stopped

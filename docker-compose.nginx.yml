@@ -1,0 +1,52 @@
+# Режим с существующим системным nginx на хосте (порты 80/443 заняты хостовым nginx).
+# Synapse слушает только loopback 127.0.0.1:8008; PostgreSQL и Sygnal — только внутри Docker-сети gaziva.
+
+networks:
+  gaziva:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: synapse
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    networks:
+      - gaziva
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synapse -d synapse"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  synapse:
+    image: ghcr.io/element-hq/synapse:v1.167.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8008:8008"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./infra/synapse:/data
+    networks:
+      - gaziva
+
+  sygnal:
+    image: matrixdotorg/sygnal:v0.15.1
+    restart: unless-stopped
+    environment:
+      SYGNAL_CONF: /sygnal/sygnal.yaml
+    volumes:
+      - ./infra/sygnal:/sygnal:ro
+    networks:
+      - gaziva

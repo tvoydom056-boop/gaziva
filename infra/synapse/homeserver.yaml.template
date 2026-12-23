@@ -1,0 +1,78 @@
+# =============================================================================
+# Шаблон конфигурации Synapse для Gaziva (закрытый сервер на двоих без федерации)
+# Рендеринг на сервере (после заполнения .env и генерации signing.key):
+#   set -a && source .env && set +a
+#   envsubst < infra/synapse/homeserver.yaml.template > infra/synapse/homeserver.yaml
+# =============================================================================
+
+server_name: "${DOMAIN}"
+public_baseurl: "https://${DOMAIN}/"
+pid_file: /data/homeserver.pid
+signing_key_path: "/data/${DOMAIN}.signing.key"
+log_config: "/data/log.config"
+media_store_path: /data/media_store
+
+listeners:
+  - port: 8008
+    tls: false
+    type: http
+    x_forwarded: true
+    bind_addresses:
+      - "0.0.0.0"
+    resources:
+      - names: [client]
+        compress: false
+
+database:
+  name: psycopg2
+  args:
+    user: synapse
+    password: "${POSTGRES_PASSWORD}"
+    database: synapse
+    host: postgres
+    cp_min: 2
+    cp_max: 5
+
+# --- Закрытая система (без регистрации, гостей и федерации) ---
+enable_registration: false
+allow_guest_access: false
+federation_domain_whitelist: []
+trusted_key_servers: []
+suppress_key_server_warning: true
+user_directory:
+  enabled: false
+require_auth_for_profile_requests: true
+limit_profile_requests_to_users_who_share_rooms: true
+allow_public_rooms_without_auth: false
+room_list_publication_rules:
+  - action: deny
+url_preview_enabled: false
+encryption_enabled_by_default_for_room_type: all
+
+# --- Push (Sygnal внутри Docker-подсети gaziva) ---
+push:
+  include_content: false
+ip_range_whitelist:
+  - "172.30.0.0/24"
+
+# --- Защита и лимиты ---
+rc_login:
+  address:
+    per_second: 0.1
+    burst_count: 5
+  account:
+    per_second: 0.1
+    burst_count: 5
+  failed_attempts:
+    per_second: 0.05
+    burst_count: 3
+
+max_upload_size: 10M
+presence:
+  enabled: true
+report_stats: false
+
+# --- Секреты (подставляются из .env, не коммить готовый homeserver.yaml!) ---
+registration_shared_secret: "${SYNAPSE_REGISTRATION_SHARED_SECRET}"
+macaroon_secret_key: "${SYNAPSE_MACAROON_SECRET_KEY}"
+form_secret: "${SYNAPSE_FORM_SECRET}"

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="gaziva-grad" x1="18%" y1="12%" x2="84%" y2="88%">
+      <stop offset="0%" stop-color="#7b98ff" />
+      <stop offset="100%" stop-color="#3252d6" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0b0b0f" />
+  <path
+    d="M366 196A132 132 0 1 0 388 256H272"
+    fill="none"
+    stroke="url(#gaziva-grad)"
+    stroke-width="56"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="368" cy="148" r="24" fill="#7b98ff" />
+</svg>

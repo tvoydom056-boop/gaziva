@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+@theme {
+  /* Фоны и поверхности */
+  --color-outer: #07070a;
+  --color-canvas: #0b0b0f;
+  --color-surface: #15161f;
+  --color-surface-elevated: #1d1f2b;
+
+  /* Пузыри */
+  --color-bubble-in: #15161f;
+  --color-bubble-out: #2844b8;
+  --color-bubble-out-text: #f4f6fb;
+  --color-bubble-out-meta: #c5d2ff;
+  --color-bubble-out-read: #7ef0c8;
+  --color-bubble-undecrypt: #1a1720;
+
+  /* Текст */
+  --color-text-primary: #f2f4f8;
+  --color-text-secondary: #a1a7ba;
+  --color-text-muted: #7e8599;
+
+  /* Акценты */
+  --color-accent-solid: #3252d6;
+  --color-accent-hover: #3d5ee5;
+  --color-accent-active: #2844b8;
+  --color-accent-text: #7b98ff;
+
+  /* Статусы */
+  --color-online: #34d399;
+  --color-warning-bg: #2b2110;
+  --color-warning-border: #6e4e18;
+  --color-warning-text: #fbbf24;
+  --color-danger-bg: #2b1217;
+  --color-danger-border: #7f1d2d;
+  --color-danger-solid: #dc2626;
+  --color-danger-text: #fca5a5;
+
+  /* Границы */
+  --color-border-subtle: #222431;
+  --color-border-default: #2e3142;
+  --color-border-focus: #5c7cfa;
+
+  /* Типографика */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--color-canvas);
+    color: var(--color-text-primary);
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (min-width: 768px) {
+    html,
+    body {
+      background-color: var(--color-outer);
+    }
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-border-focus);
+    outline-offset: 2px;
+  }
+}
+
+/* Safe area helpers */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+}
+
+.pb-safe-keyboard {
+  padding-bottom: 8px;
+}
+
+/* Typing indicator dots */
+@keyframes gaziva-bounce {
+  0%, 80%, 100% {
+    transform: translateY(0);
+    opacity: 0.65;
+  }
+  40% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.animate-typing-dot {
+  animation: gaziva-bounce 1.2s infinite ease-in-out;
+}
+
+.animate-typing-dot-2 {
+  animation: gaziva-bounce 1.2s infinite ease-in-out 0.16s;
+}
+
+.animate-typing-dot-3 {
+  animation: gaziva-bounce 1.2s infinite ease-in-out 0.32s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-typing-dot,
+  .animate-typing-dot-2,
+  .animate-typing-dot-3 {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
