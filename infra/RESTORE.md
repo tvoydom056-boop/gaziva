@@ -73,6 +73,11 @@ ls -la .env infra/synapse/*.signing.key infra/synapse/homeserver.yaml infra/sygn
 
 chmod 600 .env infra/sygnal/secrets/vapid_private.pem
 chmod 700 infra/sygnal/secrets
+
+# TURN для аудиозвонков: конфиг не бэкапится (содержит секрет из .env) — рендерим заново
+set -a && source .env && set +a
+envsubst '${DOMAIN} ${TURN_SHARED_SECRET}' < infra/coturn/turnserver.conf.template > infra/coturn/turnserver.conf
+chmod 600 infra/coturn/turnserver.conf
 ```
 
 Убедись, что:

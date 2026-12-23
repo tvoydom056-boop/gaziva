@@ -9,6 +9,7 @@ import {
 import type { MatrixClient } from 'matrix-js-sdk';
 import { AppShell } from '../components/AppShell';
 import { Avatar } from '../components/Avatar';
+import { CallSettingsModal } from '../components/call/CallSettingsModal';
 import { RecoveryKeyDialog } from '../components/RecoveryKeyDialog';
 import { buildProfileLink } from '../lib/inviteLinks';
 import {
@@ -114,6 +115,8 @@ export function SettingsPage({
   const [autoTranscribeOn, setAutoTranscribeOn] = useState<boolean>(() =>
     isAutoTranscribeEnabled(),
   );
+  const [callSettingsOpen, setCallSettingsOpen] = useState(false);
+  const callSettingsBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Notifications, E2EE & Devices (v1)
   const [push, setPush] = useState<PushStatus>(
@@ -638,6 +641,44 @@ export function SettingsPage({
               />
             </button>
           </div>
+
+          <div className="pt-3 border-t border-border-subtle">
+            <button
+              ref={callSettingsBtnRef}
+              type="button"
+              onClick={() => setCallSettingsOpen(true)}
+              aria-haspopup="dialog"
+              data-testid="open-call-settings"
+              className="w-full min-h-11 flex items-center justify-between gap-3 text-left cursor-pointer group"
+            >
+              <span className="min-w-0">
+                <span className="block text-[14px] leading-[20px] font-medium text-text-primary">
+                  Звук и звонки
+                </span>
+                <span className="block text-[12px] leading-[16px] text-text-secondary">
+                  Микрофон, динамик, шумоподавление и рингтон
+                </span>
+              </span>
+              <svg
+                className="shrink-0 w-4 h-4 text-text-secondary group-hover:text-text-primary"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+          </div>
+
+          <CallSettingsModal
+            open={callSettingsOpen}
+            onClose={() => setCallSettingsOpen(false)}
+            returnFocusRef={callSettingsBtnRef}
+          />
         </section>
 
         {/* PWA install for Android */}

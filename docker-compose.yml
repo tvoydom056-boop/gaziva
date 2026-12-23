@@ -94,3 +94,15 @@ services:
     networks:
       - gaziva
     restart: unless-stopped
+
+  # TURN/STUN для аудиозвонков. network_mode: host — иначе Docker пробрасывает
+  # диапазон relay-портов медленно и ломает адреса кандидатов. Наружу: 3478/udp+tcp, 49160-49200/udp.
+  coturn:
+    image: coturn/coturn:4.6.3
+    network_mode: host
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+    volumes:
+      - ./infra/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    tmpfs:
+      - /var/lib/coturn:size=16m
+    restart: unless-stopped

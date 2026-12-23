@@ -1,0 +1,612 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  CallEvent,
+  CallFeedEvent,
+  createNewMatrixCall,
+  EventType,
+  type MatrixCall,
+  type MatrixClient,
+} from 'matrix-js-sdk';
+import {
+  CallErrorCode,
+  CallParty,
+  type CallError,
+} from 'matrix-js-sdk/lib/webrtc/call';
+import { CallEventHandlerEvent } from 'matrix-js-sdk/lib/webrtc/callEventHandler';
+import type { CallFeed } from 'matrix-js-sdk/lib/webrtc/callFeed';
+import {
+  playTone,
+  startLevelMeter,
+  type LevelMeterHandle,
+  type ToneHandle,
+} from '../lib/audioDevices';
+import { getCallPrefs, type CallPrefs } from '../lib/callPrefs';
+import {
+  describeCallEnd,
+  mapCallStateToPhase,
+  SpeakingHysteresis,
+  type CallDirectionKind,
+  type CallEndInfo,
+  type CallPhase,
+} from '../lib/callUtils';
+import { useCallPrefs } from './useCallPrefs';
+
+/** Сколько держим финальный статус перед закрытием экрана. */
+export const CALL_END_HOLD_MS = 1500;
+/** Ошибки (нет микрофона, сбой соединения) держим дольше, чтобы их успели прочитать. */
+export const CALL_ERROR_HOLD_MS = 3000;
+
+const CALL_NOTIFICATION_TAG = 'gaziva-call';
+
+export interface ActiveCallView {
+  callId: string;
+  roomId: string;
+  partnerUserId: string;
+  partnerName: string;
+  partnerAvatarMxc: string | null;
+  direction: CallDirectionKind;
+  phase: CallPhase;
+  micMuted: boolean;
+  remoteMicMuted: boolean;
+  localSpeaking: boolean;
+  remoteSpeaking: boolean;
+  connectedAt: number | null;
+  endInfo: CallEndInfo | null;
+  remoteStream: MediaStream | null;
+  /** Отправляемый микрофонный поток звонка (для индикатора в настройках — без второго захвата) */
+  localStream: MediaStream | null;
+}
+
+export interface UseCallResult {
+  activeCall: ActiveCallView | null;
+  startCall: (roomId: string, partnerUserId: string) => Promise<void>;
+  answer: () => Promise<void>;
+  reject: () => void;
+  hangup: () => void;
+  toggleMic: () => Promise<void>;
+}
+
+interface PartnerInfo {
+  userId: string;
+  name: string;
+  avatarMxc: string | null;
+}
+
+function localpart(userId: string): string {
+  return userId.replace(/^@/, '').split(':')[0] || userId;
+}
+
+function resolvePartner(
+  client: MatrixClient,
+  call: MatrixCall,
+  fallbackUserId: string | null,
+): PartnerInfo {
+  const room = client.getRoom(call.roomId);
+  const opponent = call.getOpponentMember();
+  const userId = opponent?.userId ?? fallbackUserId ?? call.invitee ?? '';
+  const member = opponent ?? (userId ? room?.getMember(userId) : null) ?? null;
+  const user = userId ? client.getUser(userId) : null;
+
+  let name = localpart(userId) || 'Собеседник';
+  if (member?.rawDisplayName && member.rawDisplayName !== userId) {
+    name = member.rawDisplayName;
+  } else if (user?.displayName && user.displayName !== userId) {
+    name = user.displayName;
+  }
+
+  const avatarMxc =
+    (typeof member?.getMxcAvatarUrl === 'function' ? member.getMxcAvatarUrl() : undefined) ??
+    user?.avatarUrl ??
+    null;
+
+  return { userId, name, avatarMxc };
+}
+
+interface MeterSlot {
+  streamId: string;
+  handle: LevelMeterHandle;
+}
+
+async function applyMediaSettings(
+  client: MatrixClient,
+  prefs: CallPrefs,
+  applied: { current: string | null },
+): Promise<void> {
+  const key = `${prefs.micDeviceId}|${prefs.noiseSuppression}`;
+  if (applied.current === key) return;
+  try {
+    const handler = client.getMediaHandler();
+    await handler.setAudioSettings({
+      autoGainControl: true,
+      echoCancellation: true,
+      noiseSuppression: prefs.noiseSuppression,
+    });
+    await handler.setAudioInput(prefs.micDeviceId);
+    applied.current = key;
+  } catch {
+    // Устройство недоступно — SDK возьмёт микрофон по умолчанию; повторим при следующей попытке
+  }
+}
+
+function showIncomingCallNotification(): void {
+  if (typeof document === 'undefined' || !document.hidden) return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  // Без имени собеседника: уведомление видно на экране блокировки
+  void navigator.serviceWorker.ready
+    .then((reg) =>
+      reg.showNotification('Gaziva', {
+        body: 'Входящий звонок',
+        tag: CALL_NOTIFICATION_TAG,
+        icon: '/icons/icon-192.png',
+        badge: '/icons/badge.png',
+        data: { url: '/' },
+      }),
+    )
+    .catch(() => {});
+}
+
+function closeIncomingCallNotification(): void {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  void navigator.serviceWorker
+    .getRegistration()
+    .then((reg) => reg?.getNotifications({ tag: CALL_NOTIFICATION_TAG }))
+    .then((list) => list?.forEach((n) => n.close()))
+    .catch(() => {});
+}
+
+/**
+ * Аудиозвонки 1:1 поверх legacy Matrix VoIP (m.call.*), события звонка
+ * шифруются Megolm так же, как сообщения комнаты. Медиа идёт напрямую по WebRTC
+ * (DTLS-SRTP), при необходимости через TURN сервера.
+ */
+export function useCall(client: MatrixClient | null): UseCallResult {
+  const prefs = useCallPrefs();
+  const [activeCall, setActiveCall] = useState<ActiveCallView | null>(null);
+
+  const callRef = useRef<MatrixCall | null>(null);
+  const detachRef = useRef<(() => void) | null>(null);
+  const clearTimerRef = useRef<number | null>(null);
+  const wasConnectedRef = useRef(false);
+  const answeredRef = useRef(false);
+  const startingRef = useRef(false);
+  const pendingMuteRef = useRef<boolean | null>(null);
+  const appliedSettingsRef = useRef<string | null>(null);
+  const localMeterRef = useRef<MeterSlot | null>(null);
+  const remoteMeterRef = useRef<MeterSlot | null>(null);
+  const attachRef = useRef<
+    ((call: MatrixCall, direction: CallDirectionKind, partnerId: string | null) => void) | null
+  >(null);
+
+  const patch = useCallback((callId: string, update: Partial<ActiveCallView>) => {
+    setActiveCall((prev) => (prev && prev.callId === callId ? { ...prev, ...update } : prev));
+  }, []);
+
+  const clearCloseTimer = useCallback(() => {
+    if (clearTimerRef.current !== null) {
+      window.clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = null;
+    }
+  }, []);
+
+  const stopMeters = useCallback(() => {
+    localMeterRef.current?.handle.stop();
+    remoteMeterRef.current?.handle.stop();
+    localMeterRef.current = null;
+    remoteMeterRef.current = null;
+  }, []);
+
+  const ensureMeter = useCallback(
+    (
+      slotRef: { current: MeterSlot | null },
+      stream: MediaStream | undefined,
+      onSpeaking: (speaking: boolean) => void,
+    ) => {
+      if (!stream) {
+        slotRef.current?.handle.stop();
+        slotRef.current = null;
+        onSpeaking(false);
+        return;
+      }
+      // startLevelMeter сам переподключается, если SDK заменил трек в том же потоке
+      if (slotRef.current?.streamId === stream.id) return;
+      slotRef.current?.handle.stop();
+      const detector = new SpeakingHysteresis();
+      let last = false;
+      const handle = startLevelMeter(stream, (level) => {
+        const speaking = detector.update(level, performance.now());
+        if (speaking !== last) {
+          last = speaking;
+          onSpeaking(speaking);
+        }
+      });
+      slotRef.current = { streamId: stream.id, handle };
+    },
+    [],
+  );
+
+  const attachCall = useCallback(
+    (call: MatrixCall, direction: CallDirectionKind, fallbackPartnerId: string | null) => {
+      if (!client) return;
+      detachRef.current?.();
+      clearCloseTimer();
+      stopMeters();
+      callRef.current = call;
+      wasConnectedRef.current = false;
+      answeredRef.current = direction === 'outgoing';
+
+      const callId = call.callId;
+      const partner = resolvePartner(client, call, fallbackPartnerId);
+      const feedCleanups: Array<() => void> = [];
+      let lastErrorCode: string | null = null;
+      let finalized = false;
+
+      setActiveCall({
+        callId,
+        roomId: call.roomId,
+        partnerUserId: partner.userId,
+        partnerName: partner.name,
+        partnerAvatarMxc: partner.avatarMxc,
+        direction,
+        phase: mapCallStateToPhase(call.state, direction, false),
+        micMuted: pendingMuteRef.current ?? false,
+        remoteMicMuted: false,
+        localSpeaking: false,
+        remoteSpeaking: false,
+        connectedAt: null,
+        endInfo: null,
+        remoteStream: null,
+        localStream: null,
+      });
+
+      const syncFeeds = () => {
+        if (finalized) return;
+        for (const cleanup of feedCleanups.splice(0)) cleanup();
+
+        const localFeed: CallFeed | undefined = call.localUsermediaFeed;
+        const remoteFeed: CallFeed | undefined = call.remoteUsermediaFeed;
+
+        if (localFeed && pendingMuteRef.current !== null) {
+          const wanted = pendingMuteRef.current;
+          pendingMuteRef.current = null;
+          void call
+            .setMicrophoneMuted(wanted)
+            .catch(() => false)
+            .then(() => patch(callId, { micMuted: call.isMicrophoneMuted() }));
+        }
+
+        ensureMeter(localMeterRef, localFeed?.stream, (speaking) =>
+          patch(callId, { localSpeaking: speaking }),
+        );
+        ensureMeter(remoteMeterRef, remoteFeed?.stream, (speaking) =>
+          patch(callId, { remoteSpeaking: speaking }),
+        );
+
+        if (remoteFeed) {
+          const onMute = (audioMuted: boolean) => patch(callId, { remoteMicMuted: audioMuted });
+          const onNewStream = () => syncFeeds();
+          remoteFeed.on(CallFeedEvent.MuteStateChanged, onMute);
+          remoteFeed.on(CallFeedEvent.NewStream, onNewStream);
+          feedCleanups.push(() => {
+            remoteFeed.off(CallFeedEvent.MuteStateChanged, onMute);
+            remoteFeed.off(CallFeedEvent.NewStream, onNewStream);
+          });
+        }
+        if (localFeed) {
+          const onLocalNewStream = () => syncFeeds();
+          localFeed.on(CallFeedEvent.NewStream, onLocalNewStream);
+          feedCleanups.push(() => localFeed.off(CallFeedEvent.NewStream, onLocalNewStream));
+        }
+
+        patch(callId, {
+          remoteStream: remoteFeed?.stream ?? null,
+          localStream: localFeed?.stream ?? null,
+          remoteMicMuted: remoteFeed?.isAudioMuted() ?? false,
+          micMuted: call.isMicrophoneMuted() || pendingMuteRef.current === true,
+        });
+      };
+
+      /**
+       * Единая точка завершения. SDK заканчивает звонок двумя путями:
+       * CallEvent.Hangup, либо terminate(..., shouldEmit=false) — только State='ended'
+       * (нет микрофона, не ушёл invite, сбой offer). Обрабатываем оба, ровно один раз.
+       */
+      const finalize = () => {
+        if (finalized) return;
+        finalized = true;
+        const reason = call.hangupReason ?? lastErrorCode;
+        const endInfo = describeCallEnd(
+          reason,
+          call.hangupParty === CallParty.Remote,
+          wasConnectedRef.current,
+          direction,
+        );
+        detach();
+        stopMeters();
+        pendingMuteRef.current = null;
+        if (callRef.current === call) callRef.current = null;
+        closeIncomingCallNotification();
+
+        // Неотвеченный входящий (отклонили / звонящий передумал) закрываем сразу,
+        // без подмены карточки полноэкранным «Звонок завершён»
+        if (direction === 'incoming' && !answeredRef.current) {
+          setActiveCall((prev) => (prev && prev.callId === callId ? null : prev));
+          return;
+        }
+
+        patch(callId, {
+          phase: 'ended',
+          endInfo,
+          localSpeaking: false,
+          remoteSpeaking: false,
+          remoteStream: null,
+          localStream: null,
+        });
+        clearCloseTimer();
+        clearTimerRef.current = window.setTimeout(
+          () => {
+            clearTimerRef.current = null;
+            setActiveCall((prev) => (prev && prev.callId === callId ? null : prev));
+          },
+          endInfo.tone === 'danger' ? CALL_ERROR_HOLD_MS : CALL_END_HOLD_MS,
+        );
+      };
+
+      const onState = () => {
+        const phase = mapCallStateToPhase(call.state, direction, wasConnectedRef.current);
+        if (phase === 'ended') {
+          finalize();
+          return;
+        }
+        if (phase === 'connected' && !wasConnectedRef.current) {
+          wasConnectedRef.current = true;
+          patch(callId, { phase, connectedAt: Date.now() });
+          return;
+        }
+        patch(callId, { phase });
+      };
+
+      const onError = (err: CallError) => {
+        lastErrorCode = err.code;
+      };
+
+      const onReplaced = (newCall: MatrixCall) => {
+        // «Glare»: оба позвонили одновременно — SDK сам принимает встречный звонок
+        finalized = true;
+        detach();
+        attachRef.current?.(newCall, direction, partner.userId);
+      };
+
+      call.on(CallEvent.State, onState);
+      call.on(CallEvent.Hangup, finalize);
+      call.on(CallEvent.Error, onError);
+      call.on(CallEvent.FeedsChanged, syncFeeds);
+      call.on(CallEvent.Replaced, onReplaced);
+
+      function detach() {
+        call.off(CallEvent.State, onState);
+        call.off(CallEvent.Hangup, finalize);
+        call.off(CallEvent.Error, onError);
+        call.off(CallEvent.FeedsChanged, syncFeeds);
+        call.off(CallEvent.Replaced, onReplaced);
+        for (const cleanup of feedCleanups.splice(0)) cleanup();
+        if (detachRef.current === detach) detachRef.current = null;
+      }
+      detachRef.current = detach;
+
+      syncFeeds();
+      // Звонок мог завершиться ещё до подписки (например, сразу после initWithInvite)
+      if (call.callHasEnded()) finalize();
+    },
+    [client, clearCloseTimer, ensureMeter, patch, stopMeters],
+  );
+
+  useEffect(() => {
+    attachRef.current = attachCall;
+  }, [attachCall]);
+
+  // Входящие звонки
+  useEffect(() => {
+    if (!client) return;
+    const onIncoming = (call: MatrixCall) => {
+      const current = callRef.current;
+      if ((current && !current.callHasEnded()) || startingRef.current) {
+        try {
+          call.hangup(CallErrorCode.UserBusy, false);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      attachCall(call, 'incoming', null);
+      showIncomingCallNotification();
+    };
+    client.on(CallEventHandlerEvent.Incoming, onIncoming);
+    return () => {
+      client.off(CallEventHandlerEvent.Incoming, onIncoming);
+    };
+  }, [client, attachCall]);
+
+  // Настройки микрофона применяются сразу, в том числе посреди разговора
+  useEffect(() => {
+    if (!client) return;
+    void applyMediaSettings(client, prefs, appliedSettingsRef);
+  }, [client, prefs]);
+
+  // Рингтон входящего и гудки исходящего
+  const phase = activeCall?.phase ?? null;
+  useEffect(() => {
+    let tone: ToneHandle | null = null;
+    if (phase === 'incoming') {
+      tone = playTone('incoming', prefs.ringtoneDeviceId);
+    } else if (phase === 'calling') {
+      tone = playTone('outgoing', prefs.speakerDeviceId);
+    }
+    return () => tone?.stop();
+  }, [phase, prefs.ringtoneDeviceId, prefs.speakerDeviceId]);
+
+  // Закрытие вкладки, выход из аккаунта или смена сессии — вешаем трубку и чистим экран
+  useEffect(() => {
+    const onUnload = () => {
+      const call = callRef.current;
+      if (call && !call.callHasEnded()) {
+        try {
+          call.hangup(CallErrorCode.UserHangup, false);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      window.removeEventListener('pagehide', onUnload);
+      onUnload();
+      detachRef.current?.();
+      stopMeters();
+      clearCloseTimer();
+      callRef.current = null;
+      pendingMuteRef.current = null;
+      startingRef.current = false;
+      setActiveCall(null);
+      closeIncomingCallNotification();
+    };
+  }, [client, clearCloseTimer, stopMeters]);
+
+  const startCall = useCallback(
+    async (roomId: string, partnerUserId: string) => {
+      if (!client || startingRef.current) return;
+      const current = callRef.current;
+      if (current && !current.callHasEnded()) return;
+      startingRef.current = true;
+      try {
+        const currentPrefs = getCallPrefs();
+        await applyMediaSettings(client, currentPrefs, appliedSettingsRef);
+
+        const call = createNewMatrixCall(client, roomId, { invitee: partnerUserId });
+        if (!call) {
+          const fakeId = `unsupported-${Date.now()}`;
+          setActiveCall({
+            callId: fakeId,
+            roomId,
+            partnerUserId,
+            partnerName: localpart(partnerUserId),
+            partnerAvatarMxc: null,
+            direction: 'outgoing',
+            phase: 'ended',
+            micMuted: false,
+            remoteMicMuted: false,
+            localSpeaking: false,
+            remoteSpeaking: false,
+            connectedAt: null,
+            endInfo: { text: 'Браузер не поддерживает звонки', tone: 'danger' },
+            remoteStream: null,
+            localStream: null,
+          });
+          clearCloseTimer();
+          clearTimerRef.current = window.setTimeout(() => {
+            clearTimerRef.current = null;
+            setActiveCall((prev) => (prev?.callId === fakeId ? null : prev));
+          }, CALL_ERROR_HOLD_MS);
+          return;
+        }
+
+        pendingMuteRef.current = currentPrefs.joinMuted ? true : null;
+        attachCall(call, 'outgoing', partnerUserId);
+        startingRef.current = false;
+        try {
+          await call.placeVoiceCall();
+        } catch {
+          // Завершение придёт через State='ended' / Hangup
+        }
+      } finally {
+        startingRef.current = false;
+      }
+    },
+    [client, attachCall, clearCloseTimer],
+  );
+
+  const answer = useCallback(async () => {
+    const call = callRef.current;
+    if (!client || !call || call.callHasEnded() || answeredRef.current) return;
+    answeredRef.current = true;
+    closeIncomingCallNotification();
+    const currentPrefs = getCallPrefs();
+    pendingMuteRef.current = currentPrefs.joinMuted ? true : null;
+    patch(call.callId, { phase: 'connecting', micMuted: currentPrefs.joinMuted });
+    await applyMediaSettings(client, currentPrefs, appliedSettingsRef);
+    try {
+      await call.answer(true, false);
+    } catch {
+      // Завершение придёт через State='ended' / Hangup
+    }
+    // SDK при отказе в микрофоне завершает звонок локально и не шлёт hangup —
+    // сообщаем звонящему сами, иначе у него «Вызов…» идёт до таймаута.
+    if (call.callHasEnded() && call.hangupReason === CallErrorCode.NoUserMedia) {
+      void client
+        .sendEvent(call.roomId, EventType.CallHangup, {
+          call_id: call.callId,
+          version: '1',
+          party_id: client.getDeviceId() ?? '',
+          reason: CallErrorCode.UserHangup,
+        })
+        .catch(() => {});
+    }
+  }, [client, patch]);
+
+  const reject = useCallback(() => {
+    const call = callRef.current;
+    if (!call) {
+      setActiveCall(null);
+      return;
+    }
+    try {
+      call.reject();
+    } catch {
+      // Собеседник успел сбросить одновременно — звонок уже не в состоянии ringing
+      try {
+        call.hangup(CallErrorCode.UserHangup, false);
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const hangup = useCallback(() => {
+    const call = callRef.current;
+    if (!call || call.callHasEnded()) {
+      // Экран финального статуса / неподдерживаемого браузера — просто закрыть
+      clearCloseTimer();
+      setActiveCall(null);
+      return;
+    }
+    try {
+      call.hangup(CallErrorCode.UserHangup, false);
+    } catch {
+      clearCloseTimer();
+      setActiveCall(null);
+    }
+  }, [clearCloseTimer]);
+
+  const toggleMic = useCallback(async () => {
+    const call = callRef.current;
+    if (!call || call.callHasEnded()) return;
+    const callId = call.callId;
+    if (!call.localUsermediaFeed) {
+      const next = !(pendingMuteRef.current ?? false);
+      pendingMuteRef.current = next;
+      patch(callId, { micMuted: next });
+      return;
+    }
+    const next = !call.isMicrophoneMuted();
+    patch(callId, { micMuted: next });
+    try {
+      await call.setMicrophoneMuted(next);
+    } catch {
+      // ignore — ниже синхронизируем фактическое состояние
+    } finally {
+      patch(callId, { micMuted: call.isMicrophoneMuted() });
+    }
+  }, [patch]);
+
+  return { activeCall, startCall, answer, reject, hangup, toggleMic };
+}

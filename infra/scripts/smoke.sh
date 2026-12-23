@@ -86,6 +86,7 @@ check_status "Federation blocked" "GET" "${BASE_URL}/_matrix/federation/v1/versi
 check_status "Whisper transcribe requires auth" "POST" "${BASE_URL}/api/transcribe" "401"
 check_status "Invites create requires auth" "POST" "${BASE_URL}/api/invites" "401" "{}"
 check_status "Invites list requires auth" "GET" "${BASE_URL}/api/invites" "401"
+check_status "TURN credentials require auth" "GET" "${BASE_URL}/_matrix/client/v3/voip/turnServer" "401"
 check_status "Register with invalid invite rejected" "POST" "${BASE_URL}/api/register" "400|404" '{"invite_code":"invalid-smoke-code","username":"smoketestuser","password":"SmokePassword123"}'
 
 echo "=== 3. Проверка заголовков безопасности (CSP и Cache-Control) ==="

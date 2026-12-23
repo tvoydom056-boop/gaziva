@@ -73,6 +73,15 @@ presence:
   enabled: true
 report_stats: false
 
+# --- Аудиозвонки: TURN (coturn на этом же хосте, infra/coturn) ---
+# Клиент получает временные учётки через /_matrix/client/v3/voip/turnServer (только с токеном).
+turn_uris:
+  - "turn:${DOMAIN}:3478?transport=udp"
+  - "turn:${DOMAIN}:3478?transport=tcp"
+turn_shared_secret: "${TURN_SHARED_SECRET}"
+turn_user_lifetime: 1h
+turn_allow_guests: false
+
 # --- Секреты (подставляются из .env, не коммить готовый homeserver.yaml!) ---
 registration_shared_secret: "${SYNAPSE_REGISTRATION_SHARED_SECRET}"
 macaroon_secret_key: "${SYNAPSE_MACAROON_SECRET_KEY}"

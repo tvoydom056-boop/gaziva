@@ -15,10 +15,12 @@ import {
 } from 'matrix-js-sdk';
 import type { GeneratedSecretStorageKey } from 'matrix-js-sdk/lib/crypto-api';
 import { AppShell } from './components/AppShell';
+import { CallLayer } from './components/call/CallLayer';
 import { ChatList } from './components/ChatList';
 import { LogoMark } from './components/LogoMark';
 import { NavigationDrawer } from './components/NavigationDrawer';
 import { config } from './config';
+import { useCall } from './hooks/useCall';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { useRooms } from './hooks/useRooms';
@@ -188,6 +190,7 @@ export function App() {
   const pendingDisplayNameRef = useRef<string | null>(null);
 
   const roomsState = useRooms(screen === 'workspace' ? client : null);
+  const calls = useCall(screen === 'workspace' ? client : null);
 
   const loadMyProfile = useCallback(async (activeClient: MatrixClient) => {
     const uid = activeClient.getUserId();
@@ -666,6 +669,8 @@ export function App() {
             onToggleMute={handleToggleActiveRoomMute}
             onMemberInvited={roomsState.refresh}
             onBack={handleBackToChatList}
+            onStartCall={(rid, partnerId) => void calls.startCall(rid, partnerId)}
+            callBusy={calls.activeCall !== null}
           />
         ) : (
           <EmptyChatState onOpenNewChat={handleOpenNewDirectChat} />
@@ -725,6 +730,16 @@ export function App() {
           />
         )}
       </Suspense>
+
+      <CallLayer
+        client={client}
+        calls={calls}
+        self={{
+          userId: client.getUserId() ?? '',
+          name: myDisplayName || 'Gaziva',
+          avatarMxc: myAvatarMxc,
+        }}
+      />
     </AppShell>
   );
 }

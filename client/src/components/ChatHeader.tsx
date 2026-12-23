@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import { Avatar } from './Avatar';
+import { PhoneIcon } from './call/CallIcons';
 
 export interface GroupMemberEntry {
   userId: string;
@@ -25,6 +26,10 @@ interface ChatHeaderProps {
   onOpenSettings?: () => void;
   onOpenChatInfo?: () => void;
   chatInfoOpen?: boolean;
+  /** Аудиозвонок (только личные чаты) */
+  onStartCall?: () => void;
+  callBusy?: boolean;
+  callDisabledReason?: string;
   // In-chat search
   searchOpen?: boolean;
   searchQuery?: string;
@@ -54,6 +59,9 @@ export function ChatHeader({
   onOpenSettings,
   onOpenChatInfo,
   chatInfoOpen = false,
+  onStartCall,
+  callBusy = false,
+  callDisabledReason,
   searchOpen = false,
   searchQuery = '',
   searchMatchIndex = 0,
@@ -151,6 +159,20 @@ export function ChatHeader({
         </div>
 
         <div className="shrink-0 flex items-center gap-0.5">
+          {onStartCall && !isSaved && !isGroup && (
+            <button
+              type="button"
+              onClick={onStartCall}
+              disabled={callBusy}
+              title={callBusy ? (callDisabledReason ?? 'Идёт другой звонок') : undefined}
+              aria-label="Аудиозвонок"
+              data-testid="start-call-button"
+              className="min-w-11 min-h-11 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated active:bg-surface transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <PhoneIcon className="w-5 h-5" />
+            </button>
+          )}
+
           {onToggleSearch && (
             <button
               type="button"

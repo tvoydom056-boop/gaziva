@@ -9,7 +9,7 @@ interface AvatarProps {
   client?: MatrixClient | null;
   avatarMxc?: string | null;
   previewAvatarUrl?: string | null;
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'drawer' | 'xl' | 'profile';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'drawer' | 'xl' | 'profile' | 'call' | 'incoming';
   isSaved?: boolean;
   isOnline?: boolean;
   showPresence?: boolean;
@@ -24,6 +24,8 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
   drawer: 'w-14 h-14 text-[20px]',
   xl: 'w-16 h-16 text-[22px]',
   profile: 'w-[72px] h-[72px] text-[26px]',
+  call: 'w-24 h-24 text-[34px] md:w-32 md:h-32 md:text-[44px]',
+  incoming: 'w-28 h-28 text-[40px] md:w-24 md:h-24 md:text-[34px]',
 };
 
 const DOT_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
@@ -34,6 +36,8 @@ const DOT_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
   drawer: 'w-3.5 h-3.5',
   xl: 'w-4 h-4',
   profile: 'w-4 h-4',
+  call: 'w-5 h-5',
+  incoming: 'w-5 h-5',
 };
 
 export function Avatar({

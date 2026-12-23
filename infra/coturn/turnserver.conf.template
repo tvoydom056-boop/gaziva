@@ -1,0 +1,68 @@
+# =============================================================================
+# coturn (TURN/STUN) для аудиозвонков Gaziva
+# Рендеринг на сервере (после заполнения .env):
+#   set -a && source .env && set +a
+#   envsubst '${DOMAIN} ${TURN_SHARED_SECRET}' \
+#     < infra/coturn/turnserver.conf.template > infra/coturn/turnserver.conf
+#   chmod 600 infra/coturn/turnserver.conf
+# Готовый turnserver.conf содержит секрет — он в .gitignore, не коммить его.
+# =============================================================================
+
+listening-port=3478
+realm=${DOMAIN}
+server-name=${DOMAIN}
+
+# Временные учётки выдаёт Synapse (/_matrix/client/v3/voip/turnServer) по общему секрету
+use-auth-secret
+static-auth-secret=${TURN_SHARED_SECRET}
+
+# Диапазон relay-портов (открыть в firewall как UDP)
+min-port=49160
+max-port=49200
+
+# Если сервер за NAT провайдера (облако с приватным IP на интерфейсе),
+# раскомментируй и укажи публичный IP:
+# external-ip=203.0.113.10
+# Чтобы нельзя было релеить трафик на порты самого хоста (network_mode: host),
+# добавь сюда публичный IP сервера:
+# denied-peer-ip=203.0.113.10
+
+fingerprint
+no-cli
+no-tls
+no-dtls
+no-multicast-peers
+no-tcp-relay
+no-rfc5780
+no-stun-backward-compatibility
+response-origin-only-with-rfc5780
+stale-nonce=600
+
+# Квоты на одного пользователя и на сервер (двое-трое собеседников — с запасом)
+user-quota=12
+total-quota=1200
+
+# Запрет релея во внутренние сети: TURN нельзя использовать как прокси
+# к Docker-сети, localhost и локальной сети хоста (SSRF).
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.0.0.0-192.0.0.255
+denied-peer-ip=192.0.2.0-192.0.2.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=198.51.100.0-198.51.100.255
+denied-peer-ip=203.0.113.0-203.0.113.255
+denied-peer-ip=240.0.0.0-255.255.255.255
+denied-peer-ip=::1
+denied-peer-ip=64:ff9b::-64:ff9b::ffff:ffff
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+# Логи пишем только в stdout контейнера (без отдельного файла на диске;
+# учти, что docker logs всё равно фиксирует IP-адреса клиентов)
+log-file=stdout
+simple-log

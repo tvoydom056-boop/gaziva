@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { AppShell } from '../components/AppShell';
+import { CallScreen } from '../components/call/CallScreen';
+import type { CallSettingsPreview } from '../components/call/CallSettingsModal';
+import { IncomingCall } from '../components/call/IncomingCall';
 import { ChatHeader, type GroupMemberEntry } from '../components/ChatHeader';
 import { ChatInfoDrawer } from '../components/ChatInfoDrawer';
 import { ChatList } from '../components/ChatList';
@@ -9,6 +12,8 @@ import { MessageInput } from '../components/MessageInput';
 import { MessageList } from '../components/MessageList';
 import { NavigationDrawer } from '../components/NavigationDrawer';
 import type { ChatPrefs } from '../lib/chatPrefs';
+import type { ActiveCallView } from '../hooks/useCall';
+import type { CallPhase } from '../lib/callUtils';
 import { applyTheme, isValidTheme, type ThemeId } from '../lib/theme';
 import type { TimelineMessage } from '../lib/timelineAggregator';
 import type { InviteRecord } from '../matrix/invites';
@@ -20,6 +25,92 @@ import { SettingsPage, type SettingsViewData } from '../pages/Settings';
 import { SetupPage } from '../pages/Setup';
 
 const NOW = Date.now();
+
+const SAMPLE_CALL_SETTINGS: CallSettingsPreview = {
+  devices: {
+    inputs: [
+      { deviceId: 'mic-webcam', label: 'Микрофон (Logi C270 HD WebCam)' },
+      { deviceId: 'mic-headset', label: 'Гарнитура (1MORE HQ51)' },
+    ],
+    outputs: [
+      { deviceId: 'out-headset', label: 'Наушники (1MORE HQ51) (Bluetooth)' },
+      { deviceId: 'out-speakers', label: 'Динамики (Realtek High Definition Audio)' },
+    ],
+    labelsAvailable: true,
+  },
+  micLevel: 0.45,
+  speakerLevel: 0,
+  sinkSupported: true,
+};
+
+function makePreviewCall(phase: CallPhase, overrides: Partial<ActiveCallView> = {}): ActiveCallView {
+  return {
+    callId: 'preview-call',
+    roomId: '!dm-petr:chat.gaziva.ru',
+    partnerUserId: '@petr:chat.gaziva.ru',
+    partnerName: 'Пётр',
+    partnerAvatarMxc: null,
+    direction: phase === 'incoming' ? 'incoming' : 'outgoing',
+    phase,
+    micMuted: false,
+    remoteMicMuted: false,
+    localSpeaking: false,
+    remoteSpeaking: false,
+    connectedAt: phase === 'connected' || phase === 'reconnecting' ? NOW - 83_000 : null,
+    endInfo: null,
+    remoteStream: null,
+    localStream: null,
+    ...overrides,
+  };
+}
+
+const PREVIEW_SELF = { userId: '@ivan:chat.gaziva.ru', name: 'Иван', avatarMxc: null };
+
+function renderCallOverlay(view: string) {
+  const screen = (call: ActiveCallView, settingsOpen = false) => (
+    <CallScreen
+      client={null}
+      call={call}
+      self={PREVIEW_SELF}
+      onToggleMic={() => {}}
+      onHangup={() => {}}
+      previewNow={NOW}
+      initialSettingsOpen={settingsOpen}
+      settingsPreview={SAMPLE_CALL_SETTINGS}
+    />
+  );
+  switch (view) {
+    case 'call-outgoing':
+      return screen(makePreviewCall('calling'));
+    case 'call-active':
+      return screen(makePreviewCall('connected', { remoteSpeaking: true }));
+    case 'call-muted':
+      return screen(
+        makePreviewCall('connected', { micMuted: true, remoteMicMuted: true }),
+      );
+    case 'call-reconnecting':
+      return screen(makePreviewCall('reconnecting'));
+    case 'call-ended':
+      return screen(
+        makePreviewCall('ended', {
+          endInfo: { text: 'Нет доступа к микрофону', tone: 'danger' },
+        }),
+      );
+    case 'call-settings':
+      return screen(makePreviewCall('connected', { localSpeaking: true }), true);
+    case 'call-incoming':
+      return (
+        <IncomingCall
+          client={null}
+          call={makePreviewCall('incoming')}
+          onAccept={() => {}}
+          onReject={() => {}}
+        />
+      );
+    default:
+      return null;
+  }
+}
 
 function makeSvgDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -412,6 +503,7 @@ function ChatPanePreview({
           onBack={() => {}}
           onOpenChatInfo={() => setChatInfoOpen((v) => !v)}
           chatInfoOpen={chatInfoOpen}
+          onStartCall={isGroupChat ? undefined : () => {}}
           searchOpen={searchOpen}
           searchQuery={searchQuery}
           searchMatchIndex={0}
@@ -714,6 +806,7 @@ export function PreviewHarness() {
         previewInvites={SAMPLE_INVITE_RECORDS}
         previewCreatedCode="gzv_7k9mP2xQ"
       />
+      {renderCallOverlay(view)}
     </AppShell>
   );
 }

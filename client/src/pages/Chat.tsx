@@ -43,6 +43,8 @@ interface ChatPageProps {
   onMemberInvited?: () => void;
   onBack?: () => void;
   onOpenSettings?: () => void;
+  onStartCall?: (roomId: string, partnerUserId: string) => void;
+  callBusy?: boolean;
 }
 
 export function ChatPage({
@@ -58,6 +60,8 @@ export function ChatPage({
   onMemberInvited,
   onBack,
   onOpenSettings,
+  onStartCall,
+  callBusy = false,
 }: ChatPageProps) {
   const { isKeyboardOpen } = useVisualViewport();
   const connectionStatus = useConnection(client);
@@ -267,6 +271,15 @@ export function ChatPage({
           onOpenSettings={onOpenSettings}
           onOpenChatInfo={() => setChatInfoOpen((v) => !v)}
           chatInfoOpen={chatInfoOpen}
+          onStartCall={
+            onStartCall && !isSaved && !isGroup && partnerUserId
+              ? () => onStartCall(room.roomId, partnerUserId)
+              : undefined
+          }
+          callBusy={callBusy || needsIdentityApproval}
+          callDisabledReason={
+            needsIdentityApproval ? 'Подтвердите ключи выше' : 'Идёт другой звонок'
+          }
           searchOpen={searchOpen}
           searchQuery={searchQuery}
           searchMatchIndex={searchIndex}

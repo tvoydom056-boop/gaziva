@@ -13,6 +13,8 @@
 - **Приватные пуши:** `push.include_content: false` — текст сообщения никогда не уходит в push-службы Apple/Google/Mozilla; для доставки в Sygnal разрешена только внутренняя Docker-подсеть `172.30.0.0/24` (`ip_range_whitelist`).
 - **Строгие HTTP-заголовки:** HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, CSP с `script-src 'self' 'wasm-unsafe-eval'` (без `'unsafe-eval'`) и `media-src 'self' blob:`, `Cache-Control: no-cache` для `/sw.js` и `/index.html`.
 - **Только 80/443 наружу:** порты PostgreSQL (`5432`), Synapse (`8008`), Whisper (`8009`) и Sygnal (`5000`) наружу не пробрасываются (в режиме системного nginx `8008` и `8009` привязаны строго к `127.0.0.1`).
+- **Аудиозвонки 1:1:** кнопка трубки в шапке личного чата. Сигнализация — события Matrix `m.call.*`, зашифрованные Megolm как обычные сообщения; голос идёт напрямую по WebRTC (DTLS-SRTP), а если прямое соединение невозможно (NAT мобильных сетей) — через свой TURN-сервер coturn (сервер видит только зашифрованный SRTP). Публичные STUN/TURN (`turn.matrix.org`) не используются. TURN-учётки временные (1 ч), выдаются Synapse только авторизованным пользователям, релей во внутренние сети запрещён (`denied-peer-ip`). Настройки микрофона/динамика хранятся локально в браузере.
+  - *Ограничения и сеть:* домен `DOMAIN` должен указывать напрямую на сервер (проксирование через Cloudflare ломает `turn:${DOMAIN}:3478`); за облачным NAT нужно раскомментировать `external-ip` и `denied-peer-ip=<PUBLIC_IP>` в `infra/coturn/turnserver.conf`; в строгих корпоративных сетях, где закрыт порт 3478 (нет TURNS/443), звонок может не соединиться. На свежей вкладке без клика браузер может заблокировать звук рингтона (autoplay policy), а в свёрнутой PWA на iOS фоновые звонки не звенят — приходит только обезличенный Web Push.
 
 ---
 
@@ -29,6 +31,8 @@ gaziva/
 │  ├─ RESTORE.md                     # Пошаговое восстановление сервера из бэкапа (БД, ключи, media_store)
 │  ├─ caddy/
 │  │  └─ Caddyfile                   # HTTPS, роутинг Matrix/Whisper/SPA, CSP, блокировка admin/federation
+│  ├─ coturn/
+│  │  └─ turnserver.conf.template    # TURN для аудиозвонков (use-auth-secret, запрет релея в приватные сети)
 │  ├─ nginx/
 │  │  └─ gaziva.conf.template        # Шаблон vhost для системного nginx (50m upload, /api/transcribe -> 8009)
 │  ├─ whisper/
@@ -80,7 +84,7 @@ python -X utf8 -m unittest -v infra/whisper/test_app.py
 
 1. **Подготовка сервера:**
    - Настрой DNS A-запись для `DOMAIN` на IP сервера.
-   - Открой в firewall только порты `22`, `80`, `443` (TCP/UDP).
+   - Открой в firewall порты `22`, `80`, `443` (TCP/UDP) и для звонков — `3478` (TCP/UDP) и `49160-49200` (UDP).
    - Установи Docker и Docker Compose v2.
 
 2. **Настройка переменных окружения:**
@@ -111,6 +115,10 @@ python -X utf8 -m unittest -v infra/whisper/test_app.py
    # Заменяем сгенерированный homeserver.yaml нашим жёстко ограниченным шаблоном
    envsubst < infra/synapse/homeserver.yaml.template > infra/synapse/homeserver.yaml
    envsubst < infra/sygnal/sygnal.yaml.template > infra/sygnal/sygnal.yaml
+
+   # TURN для аудиозвонков (если у сервера приватный IP за NAT — раскомментируй external-ip в готовом файле)
+   envsubst '${DOMAIN} ${TURN_SHARED_SECRET}' < infra/coturn/turnserver.conf.template > infra/coturn/turnserver.conf
+   chmod 600 infra/coturn/turnserver.conf
    ```
 
 5. **Сборка клиента (`client/dist`) и запуск стека:**
