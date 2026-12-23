@@ -35,18 +35,30 @@ interface CallLayerProps {
   client: MatrixClient | null;
   calls: UseCallResult;
   self: CallSelfInfo;
+  minimized: boolean;
+  onMinimizeToChats: () => void;
+  onOpenCallChat: () => void;
 }
 
 /**
- * Слой звонка поверх приложения: портал в body, остальной интерфейс
- * на время звонка недоступен (inert), скролл страницы заблокирован.
+ * Слой звонка поверх приложения:
+ * - CallAudioSink всегда смонтирован, пока идёт звонок (даже в свёрнутом режиме — голос не прерывается).
+ * - #root получает inert только пока открыт полноэкранный оверлей (входящий или развёрнутый CallScreen).
  */
-export function CallLayer({ client, calls, self }: CallLayerProps) {
+export function CallLayer({
+  client,
+  calls,
+  self,
+  minimized,
+  onMinimizeToChats,
+  onOpenCallChat,
+}: CallLayerProps) {
   const { activeCall } = calls;
-  const visible = activeCall !== null;
+  const overlayOpen =
+    activeCall !== null && (activeCall.phase === 'incoming' || !minimized);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!overlayOpen) return;
     const root = document.getElementById('root');
     root?.setAttribute('inert', '');
     const prevOverflow = document.body.style.overflow;
@@ -55,7 +67,7 @@ export function CallLayer({ client, calls, self }: CallLayerProps) {
       root?.removeAttribute('inert');
       document.body.style.overflow = prevOverflow;
     };
-  }, [visible]);
+  }, [overlayOpen]);
 
   if (!activeCall || typeof document === 'undefined') return null;
 
@@ -69,15 +81,17 @@ export function CallLayer({ client, calls, self }: CallLayerProps) {
           onAccept={() => void calls.answer()}
           onReject={calls.reject}
         />
-      ) : (
+      ) : !minimized ? (
         <CallScreen
           client={client}
           call={activeCall}
           self={self}
           onToggleMic={() => void calls.toggleMic()}
           onHangup={calls.hangup}
+          onMinimizeToChats={onMinimizeToChats}
+          onOpenCallChat={onOpenCallChat}
         />
-      )}
+      ) : null}
     </>,
     document.body,
   );

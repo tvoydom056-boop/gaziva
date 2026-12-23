@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AppShell } from '../components/AppShell';
+import { CallMiniBar } from '../components/call/CallMiniBar';
 import { CallScreen } from '../components/call/CallScreen';
 import type { CallSettingsPreview } from '../components/call/CallSettingsModal';
 import { IncomingCall } from '../components/call/IncomingCall';
@@ -74,6 +75,8 @@ function renderCallOverlay(view: string) {
       self={PREVIEW_SELF}
       onToggleMic={() => {}}
       onHangup={() => {}}
+      onMinimizeToChats={() => {}}
+      onOpenCallChat={() => {}}
       previewNow={NOW}
       initialSettingsOpen={settingsOpen}
       settingsPreview={SAMPLE_CALL_SETTINGS}
@@ -466,12 +469,14 @@ function ChatPanePreview({
   initialChatInfoOpen = false,
   initialEmojiOpen = false,
   isGroupChat = false,
+  callActiveInThisRoom = false,
 }: {
   showBackButton: boolean;
   initialLightbox?: boolean;
   initialChatInfoOpen?: boolean;
   initialEmojiOpen?: boolean;
   isGroupChat?: boolean;
+  callActiveInThisRoom?: boolean;
 }) {
   const [lightboxImage, setLightboxImage] = useState<LightboxImageData | null>(
     initialLightbox
@@ -504,6 +509,7 @@ function ChatPanePreview({
           onOpenChatInfo={() => setChatInfoOpen((v) => !v)}
           chatInfoOpen={chatInfoOpen}
           onStartCall={isGroupChat ? undefined : () => {}}
+          callActiveInThisRoom={callActiveInThisRoom}
           searchOpen={searchOpen}
           searchQuery={searchQuery}
           searchMatchIndex={0}
@@ -705,12 +711,23 @@ export function PreviewHarness() {
     );
   }
 
-  if (view === 'chat' || view === 'chat-info-mobile') {
+  if (view === 'chat' || view === 'chat-info-mobile' || view === 'call-minimized-mobile') {
+    const miniBar =
+      view === 'call-minimized-mobile' ? (
+        <CallMiniBar
+          call={makePreviewCall('connected', { remoteSpeaking: true })}
+          onExpand={() => {}}
+          onToggleMic={() => {}}
+          onHangup={() => {}}
+          previewNow={NOW}
+        />
+      ) : undefined;
     return (
-      <AppShell variant="chat">
+      <AppShell variant="chat" topBanner={miniBar}>
         <ChatPanePreview
           showBackButton
           initialChatInfoOpen={view === 'chat-info-mobile'}
+          callActiveInThisRoom={view === 'call-minimized-mobile'}
         />
       </AppShell>
     );
@@ -724,9 +741,20 @@ export function PreviewHarness() {
     );
   }
 
-  // Default & v3 desktop overlays: workspace / chat-info / drawer / invite-modal / emoji-picker
+  // Default & v3 desktop overlays: workspace / chat-info / drawer / invite-modal / emoji-picker / call-minimized
+  const desktopMiniBar =
+    view === 'call-minimized' ? (
+      <CallMiniBar
+        call={makePreviewCall('connected', { remoteSpeaking: true })}
+        onExpand={() => {}}
+        onToggleMic={() => {}}
+        onHangup={() => {}}
+        previewNow={NOW}
+      />
+    ) : undefined;
+
   return (
-    <AppShell variant="workspace">
+    <AppShell variant="workspace" topBanner={desktopMiniBar}>
       <div className="hidden md:flex w-[320px] shrink-0 h-full">
         <ChatList
           myUserId="@ivan:chat.gaziva.ru"
@@ -785,6 +813,7 @@ export function PreviewHarness() {
           showBackButton={false}
           initialChatInfoOpen={view === 'chat-info'}
           initialEmojiOpen={view === 'emoji-picker'}
+          callActiveInThisRoom={view === 'call-minimized'}
         />
       </div>
 

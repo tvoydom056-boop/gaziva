@@ -29,6 +29,7 @@ interface ChatHeaderProps {
   /** Аудиозвонок (только личные чаты) */
   onStartCall?: () => void;
   callBusy?: boolean;
+  callActiveInThisRoom?: boolean;
   callDisabledReason?: string;
   // In-chat search
   searchOpen?: boolean;
@@ -61,6 +62,7 @@ export function ChatHeader({
   chatInfoOpen = false,
   onStartCall,
   callBusy = false,
+  callActiveInThisRoom = false,
   callDisabledReason,
   searchOpen = false,
   searchQuery = '',
@@ -163,11 +165,21 @@ export function ChatHeader({
             <button
               type="button"
               onClick={onStartCall}
-              disabled={callBusy}
-              title={callBusy ? (callDisabledReason ?? 'Идёт другой звонок') : undefined}
-              aria-label="Аудиозвонок"
+              disabled={callBusy && !callActiveInThisRoom}
+              title={
+                callActiveInThisRoom
+                  ? 'Вернуться в звонок'
+                  : callBusy
+                    ? (callDisabledReason ?? 'Идёт другой звонок')
+                    : undefined
+              }
+              aria-label={callActiveInThisRoom ? 'Вернуться в звонок' : 'Аудиозвонок'}
               data-testid="start-call-button"
-              className="min-w-11 min-h-11 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated active:bg-surface transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className={`min-w-11 min-h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                callActiveInThisRoom
+                  ? 'bg-online/15 text-online hover:bg-online/25'
+                  : 'text-text-secondary hover:text-text-primary hover:bg-surface-elevated active:bg-surface'
+              }`}
             >
               <PhoneIcon className="w-5 h-5" />
             </button>

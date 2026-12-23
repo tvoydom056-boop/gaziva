@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import type { ActiveCallView } from '../../hooks/useCall';
-import { describeCallPhase, formatCallDuration } from '../../lib/callUtils';
+import { useCallDuration } from '../../hooks/useCallDuration';
+import { describeCallPhase } from '../../lib/callUtils';
 import { Avatar } from '../Avatar';
 import { CallSettingsModal, type CallSettingsPreview } from './CallSettingsModal';
-import { GearIcon, MicIcon, MicOffIcon, PhoneIcon } from './CallIcons';
+import {
+  BackArrowIcon,
+  ChatBubbleIcon,
+  GearIcon,
+  MicIcon,
+  MicOffIcon,
+  PhoneIcon,
+} from './CallIcons';
 
 export interface CallSelfInfo {
   userId: string;
@@ -19,23 +27,15 @@ interface CallScreenProps {
   self: CallSelfInfo;
   onToggleMic: () => void;
   onHangup: () => void;
+  /** Свернуть звонок и вернуться к списку чатов / прежнему экрану (разговор продолжается) */
+  onMinimizeToChats?: () => void;
+  /** Свернуть звонок и открыть чат именно с собеседником звонка (разговор продолжается) */
+  onOpenCallChat?: () => void;
   partnerPreviewAvatarUrl?: string | null;
   /** Для dev-превью: зафиксированное время разговора */
   previewNow?: number;
   initialSettingsOpen?: boolean;
   settingsPreview?: CallSettingsPreview;
-}
-
-function useCallDuration(connectedAt: number | null, previewNow?: number): string | null {
-  const [now, setNow] = useState(() => previewNow ?? Date.now());
-  useEffect(() => {
-    if (connectedAt === null || previewNow !== undefined) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 500);
-    return () => window.clearInterval(timer);
-  }, [connectedAt, previewNow]);
-  if (connectedAt === null) return null;
-  return formatCallDuration((previewNow ?? now) - connectedAt);
 }
 
 function RingPulse() {
@@ -163,20 +163,23 @@ export function CallScreen({
   self,
   onToggleMic,
   onHangup,
+  onMinimizeToChats,
+  onOpenCallChat,
   partnerPreviewAvatarUrl,
   previewNow,
   initialSettingsOpen = false,
   settingsPreview,
 }: CallScreenProps) {
   const [settingsOpen, setSettingsOpen] = useState(initialSettingsOpen);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const hangupBtnRef = useRef<HTMLButtonElement | null>(null);
   const duration = useCallDuration(call.connectedAt, previewNow);
   const ended = call.phase === 'ended';
 
-  // Фокус внутрь диалога звонка (остальной интерфейс становится inert)
+  // Фокус на контейнер диалога, чтобы случайный Enter/Space не сбросил звонок
   useEffect(() => {
-    if (!initialSettingsOpen) hangupBtnRef.current?.focus({ preventScroll: true });
+    if (!initialSettingsOpen) dialogRef.current?.focus({ preventScroll: true });
   }, [initialSettingsOpen]);
 
   // На экране финального статуса настройки уже не нужны
@@ -201,15 +204,29 @@ export function CallScreen({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="call-title"
       data-testid="call-screen"
       data-phase={call.phase}
-      className="fixed inset-0 z-[70] bg-canvas flex flex-col animate-msg-in"
+      className="fixed inset-0 z-[70] bg-canvas flex flex-col animate-msg-in focus:outline-none"
     >
       <div className="pt-safe shrink-0">
-        <div className="h-14 px-4 flex flex-col items-center justify-center">
+        <div className="relative h-14 px-24 flex flex-col items-center justify-center">
+          {onMinimizeToChats && !ended && (
+            <button
+              type="button"
+              onClick={onMinimizeToChats}
+              data-testid="call-minimize-button"
+              aria-label="Свернуть звонок и вернуться к чатам"
+              className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 min-h-11 px-2.5 sm:px-3 rounded-xl flex items-center gap-1 text-[14px] font-medium text-text-secondary hover:text-text-primary hover:bg-surface-elevated active:bg-surface transition-colors cursor-pointer"
+            >
+              <BackArrowIcon className="w-5 h-5" />
+              <span>Чаты</span>
+            </button>
+          )}
           <h2 id="call-title" className="max-w-full text-[17px] leading-[22px] font-semibold text-text-primary truncate">
             {call.partnerName}
           </h2>
@@ -255,7 +272,20 @@ export function CallScreen({
         />
       </div>
 
-      <div className="shrink-0 pt-4 call-bar-pb flex justify-center gap-6 md:gap-8">
+      <div className="shrink-0 pt-4 call-bar-pb flex justify-center gap-3 sm:gap-6 md:gap-8">
+        {onOpenCallChat && (
+          <BarButton
+            testId="call-chat-button"
+            label="Чат"
+            ariaLabel={`Открыть чат с ${call.partnerName}`}
+            onClick={onOpenCallChat}
+            disabled={ended}
+            className={NEUTRAL_BTN}
+          >
+            <ChatBubbleIcon />
+          </BarButton>
+        )}
+
         <BarButton
           testId="call-mic-button"
           label="Микрофон"
@@ -303,7 +333,7 @@ export function CallScreen({
         onClose={() => setSettingsOpen(false)}
         inCall={!ended}
         liveStream={call.localStream}
-        returnFocusRef={settingsBtnRef}
+        returnFocusRef={ended ? hangupBtnRef : settingsBtnRef}
         preview={settingsPreview}
       />
     </div>

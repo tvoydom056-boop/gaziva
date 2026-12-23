@@ -16,6 +16,7 @@ import {
 import type { GeneratedSecretStorageKey } from 'matrix-js-sdk/lib/crypto-api';
 import { AppShell } from './components/AppShell';
 import { CallLayer } from './components/call/CallLayer';
+import { CallMiniBar } from './components/call/CallMiniBar';
 import { ChatList } from './components/ChatList';
 import { LogoMark } from './components/LogoMark';
 import { NavigationDrawer } from './components/NavigationDrawer';
@@ -172,6 +173,7 @@ export function App() {
     'direct' | 'group'
   >('direct');
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [callMinimized, setCallMinimized] = useState(false);
   const [chatPrefs, setChatPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
   const [myDisplayName, setMyDisplayName] = useState('');
   const [myAvatarMxc, setMyAvatarMxc] = useState<string | null>(null);
@@ -191,6 +193,33 @@ export function App() {
 
   const roomsState = useRooms(screen === 'workspace' ? client : null);
   const calls = useCall(screen === 'workspace' ? client : null);
+  const activeCallId = calls.activeCall?.callId ?? null;
+
+  // Новый звонок всегда открывается развёрнутым; после завершения флаг сбрасывается
+  useEffect(() => {
+    setCallMinimized(false);
+  }, [activeCallId]);
+
+  const handleMinimizeToChats = useCallback(() => {
+    setCallMinimized(true);
+    setSettingsOpen(false);
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setActiveRoomId(null);
+    }
+  }, []);
+
+  const handleOpenCallChat = useCallback(() => {
+    setCallMinimized(true);
+    setSettingsOpen(false);
+    const callRoomId = calls.activeCall?.roomId;
+    if (callRoomId) {
+      setActiveRoomId(callRoomId);
+    }
+  }, [calls.activeCall?.roomId]);
+
+  const handleExpandCall = useCallback(() => {
+    setCallMinimized(false);
+  }, []);
 
   const loadMyProfile = useCallback(async (activeClient: MatrixClient) => {
     const uid = activeClient.getUserId();
@@ -602,9 +631,25 @@ export function App() {
   }
 
   const showRightPaneOnMobile = settingsOpen || Boolean(activeRoom);
+  const showCallMiniBar =
+    calls.activeCall !== null &&
+    calls.activeCall.phase !== 'incoming' &&
+    callMinimized;
 
   return (
-    <AppShell variant="workspace">
+    <AppShell
+      variant="workspace"
+      topBanner={
+        showCallMiniBar && calls.activeCall ? (
+          <CallMiniBar
+            call={calls.activeCall}
+            onExpand={handleExpandCall}
+            onToggleMic={() => void calls.toggleMic()}
+            onHangup={calls.hangup}
+          />
+        ) : undefined
+      }
+    >
       {/* Left column: ChatList */}
       <div
         className={`${
@@ -670,6 +715,8 @@ export function App() {
             onMemberInvited={roomsState.refresh}
             onBack={handleBackToChatList}
             onStartCall={(rid, partnerId) => void calls.startCall(rid, partnerId)}
+            onExpandCall={handleExpandCall}
+            activeCallRoomId={calls.activeCall?.roomId ?? null}
             callBusy={calls.activeCall !== null}
           />
         ) : (
@@ -734,6 +781,9 @@ export function App() {
       <CallLayer
         client={client}
         calls={calls}
+        minimized={callMinimized}
+        onMinimizeToChats={handleMinimizeToChats}
+        onOpenCallChat={handleOpenCallChat}
         self={{
           userId: client.getUserId() ?? '',
           name: myDisplayName || 'Gaziva',

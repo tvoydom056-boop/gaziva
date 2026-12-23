@@ -3,9 +3,15 @@ import type { ReactNode } from 'react';
 interface AppShellProps {
   children: ReactNode;
   variant?: 'chat' | 'centered' | 'workspace';
+  /** Верхняя плашка над всей рабочей областью (например, свёрнутый активный звонок) */
+  topBanner?: ReactNode;
 }
 
-export function AppShell({ children, variant = 'chat' }: AppShellProps) {
+export function AppShell({
+  children,
+  variant = 'chat',
+  topBanner,
+}: AppShellProps) {
   if (variant === 'centered') {
     return (
       <div className="min-h-[var(--vvh,100dvh)] w-full bg-canvas md:bg-outer flex items-center justify-center px-4 py-8 pt-safe pb-safe overflow-y-auto">
@@ -19,8 +25,9 @@ export function AppShell({ children, variant = 'chat' }: AppShellProps) {
   if (variant === 'workspace') {
     return (
       <div className="w-full h-[var(--vvh,100dvh)] md:h-dvh bg-canvas md:bg-outer md:flex md:justify-center md:items-stretch overflow-hidden">
-        <div className="w-full h-full md:max-[1199px]:max-w-[1160px] min-[1200px]:max-w-[1380px] bg-canvas md:border-x md:border-border-subtle flex overflow-hidden md:shadow-[0_0_56px_rgba(0,0,0,0.65)]">
-          {children}
+        <div className="w-full h-full md:max-[1199px]:max-w-[1160px] min-[1200px]:max-w-[1380px] bg-canvas md:border-x md:border-border-subtle flex flex-col overflow-hidden md:shadow-[0_0_56px_rgba(0,0,0,0.65)]">
+          {topBanner}
+          <div className="flex-1 min-h-0 flex overflow-hidden">{children}</div>
         </div>
       </div>
     );
@@ -29,7 +36,10 @@ export function AppShell({ children, variant = 'chat' }: AppShellProps) {
   return (
     <div className="w-full h-[var(--vvh,100dvh)] md:h-dvh bg-canvas md:bg-outer md:flex md:justify-center md:items-stretch overflow-hidden">
       <div className="w-full h-full md:max-w-[680px] bg-canvas md:border-x md:border-border-subtle flex flex-col overflow-hidden md:shadow-[0_0_48px_rgba(0,0,0,0.55)]">
-        {children}
+        {topBanner}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {children}
+        </div>
       </div>
     </div>
   );

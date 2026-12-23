@@ -44,6 +44,8 @@ interface ChatPageProps {
   onBack?: () => void;
   onOpenSettings?: () => void;
   onStartCall?: (roomId: string, partnerUserId: string) => void;
+  onExpandCall?: () => void;
+  activeCallRoomId?: string | null;
   callBusy?: boolean;
 }
 
@@ -61,6 +63,8 @@ export function ChatPage({
   onBack,
   onOpenSettings,
   onStartCall,
+  onExpandCall,
+  activeCallRoomId = null,
   callBusy = false,
 }: ChatPageProps) {
   const { isKeyboardOpen } = useVisualViewport();
@@ -272,10 +276,15 @@ export function ChatPage({
           onOpenChatInfo={() => setChatInfoOpen((v) => !v)}
           chatInfoOpen={chatInfoOpen}
           onStartCall={
-            onStartCall && !isSaved && !isGroup && partnerUserId
-              ? () => onStartCall(room.roomId, partnerUserId)
+            !isSaved && !isGroup && partnerUserId
+              ? activeCallRoomId === room.roomId && onExpandCall
+                ? onExpandCall
+                : onStartCall
+                  ? () => onStartCall(room.roomId, partnerUserId)
+                  : undefined
               : undefined
           }
+          callActiveInThisRoom={activeCallRoomId === room.roomId}
           callBusy={callBusy || needsIdentityApproval}
           callDisabledReason={
             needsIdentityApproval ? 'Подтвердите ключи выше' : 'Идёт другой звонок'
