@@ -51,8 +51,10 @@ import {
   enablePush,
   getPushStatus,
   sendTestNotification,
+  triggerServerCallPushTest,
   type PushStatus,
 } from '../matrix/push';
+import { SAVED_MESSAGES_EVENT_TYPE } from '../matrix/rooms';
 
 export interface SettingsViewData {
   userId: string;
@@ -161,6 +163,11 @@ export function SettingsPage({
   const [pushBusy, setPushBusy] = useState(false);
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
   const [pushError, setPushError] = useState<string | null>(null);
+  const [serverCallTestPhase, setServerCallTestPhase] = useState<
+    'idle' | 'countdown' | 'ringing'
+  >('idle');
+  const [serverCallTestSecLeft, setServerCallTestSecLeft] = useState<number>(0);
+  const serverCallTestCleanupRef = useRef<(() => void) | null>(null);
 
   const [recoveryOpen, setRecoveryOpen] = useState(initialRecoveryOpen);
 
@@ -306,6 +313,125 @@ export function SettingsPage({
         err instanceof Error ? err.message : 'Не удалось показать уведомление',
       );
     }
+  };
+
+  useEffect(() => {
+    return () => {
+      serverCallTestCleanupRef.current?.();
+      serverCallTestCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleServerCallTest = () => {
+    if (serverCallTestPhase !== 'idle') {
+      serverCallTestCleanupRef.current?.();
+      serverCallTestCleanupRef.current = null;
+      setServerCallTestPhase('idle');
+      setServerCallTestSecLeft(0);
+      setPushFeedback('Проверка фонового звонка остановлена');
+      return;
+    }
+    if (!client) return;
+
+    const pickTargetRoomId = (): string | undefined => {
+      const savedEv = client.getAccountData?.(SAVED_MESSAGES_EVENT_TYPE);
+      const savedId = (
+        savedEv?.getContent?.() as { room_id?: unknown } | undefined
+      )?.room_id;
+      if (typeof savedId === 'string' && savedId.length > 0) {
+        return savedId;
+      }
+      const rooms = client.getRooms?.() ?? [];
+      const joined =
+        rooms.find((r) => r.getMyMembership?.() === 'join') ?? rooms[0];
+      return joined?.roomId;
+    };
+
+    const delaySec = 5;
+    const durationSec = 12;
+    const targetRoomId = pickTargetRoomId();
+
+    setPushError(null);
+    setPushFeedback(null);
+    setServerCallTestPhase('countdown');
+    setServerCallTestSecLeft(delaySec);
+
+    // Immediately trigger the server-side timer before the user locks their phone screen
+    const testHandle = triggerServerCallPushTest(client, targetRoomId, {
+      delaySec,
+      durationSec,
+    });
+
+    let stopped = false;
+    let tickInterval: number | null = null;
+    const startedAt = Date.now();
+    let ringStartsAt = startedAt + delaySec * 1000;
+    let endsAt = ringStartsAt + durationSec * 1000;
+
+    const syncPhaseFromClock = () => {
+      if (stopped) return;
+      const now = Date.now();
+      if (now >= endsAt) {
+        cleanup(false);
+        serverCallTestCleanupRef.current = null;
+        setServerCallTestPhase('idle');
+        setServerCallTestSecLeft(0);
+        setPushFeedback('Тестовый звонок с сервера завершён');
+        return;
+      }
+      if (now >= ringStartsAt) {
+        setServerCallTestPhase('ringing');
+        setServerCallTestSecLeft(Math.max(1, Math.ceil((endsAt - now) / 1000)));
+      } else {
+        setServerCallTestPhase('countdown');
+        setServerCallTestSecLeft(
+          Math.max(1, Math.ceil((ringStartsAt - now) / 1000)),
+        );
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        syncPhaseFromClock();
+      }
+    };
+
+    const cleanup = (cancelServer = true) => {
+      if (stopped) return;
+      stopped = true;
+      if (tickInterval !== null) {
+        window.clearInterval(tickInterval);
+        tickInterval = null;
+      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (cancelServer) {
+        void testHandle.cancel();
+      }
+    };
+    serverCallTestCleanupRef.current = () => cleanup(true);
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    tickInterval = window.setInterval(syncPhaseFromClock, 500);
+
+    void testHandle.started
+      .then((info) => {
+        if (stopped) return;
+        ringStartsAt = startedAt + info.delaySec * 1000;
+        endsAt = ringStartsAt + info.durationSec * 1000;
+        syncPhaseFromClock();
+      })
+      .catch((err) => {
+        if (stopped) return;
+        cleanup(false);
+        serverCallTestCleanupRef.current = null;
+        setServerCallTestPhase('idle');
+        setServerCallTestSecLeft(0);
+        setPushError(
+          err instanceof Error
+            ? err.message
+            : 'Не удалось запустить проверку фонового звонка',
+        );
+      });
   };
 
   const handleDeleteDevice = async (e: FormEvent) => {
@@ -744,6 +870,9 @@ export function SettingsPage({
           pushError={pushError}
           onTogglePush={() => void handleTogglePush()}
           onTestPush={() => void handleTestPush()}
+          onServerCallTest={handleServerCallTest}
+          serverCallTestPhase={serverCallTestPhase}
+          serverCallTestSecLeft={serverCallTestSecLeft}
           onOpenCallDevices={() => setCallSettingsOpen(true)}
           onCallsInMutedChanged={(allowCalls) => {
             if (!client) return;

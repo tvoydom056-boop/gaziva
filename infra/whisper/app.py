@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import contextlib
 import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -98,15 +100,32 @@ class SlidingWindowRateLimiter:
 
 _register_rate_limiter = SlidingWindowRateLimiter()
 _preview_rate_limiter = SlidingWindowRateLimiter()
+_push_test_rate_limiter = SlidingWindowRateLimiter()
+
+_active_push_tests: dict[str, asyncio.Task[Any]] = {}
+_active_push_test_rooms: dict[str, str] = {}
 
 
 def reset_rate_limiters() -> None:
     _register_rate_limiter.reset()
     _preview_rate_limiter.reset()
+    _push_test_rate_limiter.reset()
 
 
 def get_synapse_internal_url() -> str:
     return os.environ.get("SYNAPSE_INTERNAL_URL", "http://synapse:8008").rstrip("/")
+
+
+def get_sygnal_internal_url() -> str:
+    return os.environ.get("SYGNAL_INTERNAL_URL", "http://sygnal:5000").rstrip("/")
+
+
+def get_push_test_rate_limit_per_min() -> int:
+    try:
+        value = int(os.environ.get("PUSH_TEST_RATE_LIMIT_PER_MIN", "10"))
+        return max(1, value)
+    except ValueError:
+        return 10
 
 
 def get_synapse_registration_shared_secret() -> str:
@@ -593,6 +612,148 @@ def _parse_bounded_int(value: Any, *, default: int, min_val: int, max_val: int, 
     return value
 
 
+def _parse_clamped_float(
+    value: Any,
+    *,
+    default: float,
+    min_val: float,
+    max_val: float,
+    field_name: str,
+) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}")
+    return max(min_val, min(max_val, fval))
+
+
+async def _push_test_sleep(seconds: float) -> None:
+    if seconds > 0:
+        await asyncio.sleep(seconds)
+    else:
+        await asyncio.sleep(0)
+
+
+async def _fetch_user_webpush_devices(token: str) -> list[dict[str, Any]]:
+    pushers_url = f"{get_synapse_internal_url()}/_matrix/client/v3/pushers"
+    timeout = get_synapse_timeout_sec()
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(
+                pushers_url,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+    except (httpx.TimeoutException, httpx.RequestError) as exc:
+        logger.warning("Synapse pushers lookup unavailable: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Push service unavailable") from None
+
+    if resp.status_code == 401:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if resp.status_code != 200:
+        logger.error("Synapse pushers lookup failed: status=%s", resp.status_code)
+        raise HTTPException(status_code=502, detail="Failed to query push subscriptions")
+
+    try:
+        body = resp.json()
+    except Exception:
+        raise HTTPException(status_code=502, detail="Failed to parse push subscriptions") from None
+
+    raw_pushers = body.get("pushers") if isinstance(body, dict) else None
+    if not isinstance(raw_pushers, list):
+        return []
+
+    devices: list[dict[str, Any]] = []
+    now_ts = int(time.time())
+    for item in raw_pushers:
+        if not isinstance(item, dict):
+            continue
+        if item.get("kind") != "http":
+            continue
+        pushkey = item.get("pushkey")
+        if not isinstance(pushkey, str) or not pushkey.strip():
+            continue
+        app_id_raw = item.get("app_id")
+        app_id = app_id_raw.strip() if isinstance(app_id_raw, str) and app_id_raw.strip() else "ru.gaziva.web"
+        pdata = item.get("data")
+        if not isinstance(pdata, dict):
+            continue
+
+        has_webpush_keys = (
+            isinstance(pdata.get("endpoint"), str)
+            and bool(pdata["endpoint"].strip())
+            and isinstance(pdata.get("auth"), str)
+            and bool(pdata["auth"].strip())
+        )
+        if not (has_webpush_keys or app_id == "ru.gaziva.web"):
+            continue
+
+        clean_data = {k: v for k, v in pdata.items() if k != "url"}
+        devices.append(
+            {
+                "app_id": app_id,
+                "pushkey": pushkey.strip(),
+                "pushkey_ts": now_ts,
+                "data": clean_data,
+            }
+        )
+    return devices
+
+
+async def _post_sygnal_push_notification(
+    *,
+    sygnal_url: str,
+    base_devices: list[dict[str, Any]],
+    room_id: str,
+    event_id: str,
+    event_type: str,
+    sound: str,
+) -> None:
+    notify_url = f"{sygnal_url}/_matrix/push/v1/notify"
+    devices_payload = [
+        {
+            "app_id": d["app_id"],
+            "pushkey": d["pushkey"],
+            "pushkey_ts": d["pushkey_ts"],
+            "data": dict(d["data"]),
+            "tweaks": {"sound": sound},
+        }
+        for d in base_devices
+    ]
+    payload = {
+        "notification": {
+            "event_id": event_id,
+            "room_id": room_id,
+            "type": event_type,
+            "prio": "high",
+            "counts": {"unread": 0},
+            "devices": devices_payload,
+        }
+    }
+    timeout = get_synapse_timeout_sec()
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(notify_url, json=payload)
+        if resp.status_code >= 400:
+            logger.warning("Sygnal push-test notify returned status=%s", resp.status_code)
+
+
+async def _cancel_user_push_test(user_id: str) -> Optional[str]:
+    existing = _active_push_tests.pop(user_id, None)
+    remembered_room = _active_push_test_rooms.pop(user_id, None)
+    if existing is not None and not existing.done():
+        existing.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await existing
+    return remembered_room
+
+
+async def cancel_all_push_tests() -> None:
+    for uid in list(_active_push_tests.keys()):
+        await _cancel_user_push_test(uid)
+
+
 def _transcribe_file_sync(file_path: str, language: Optional[str]) -> tuple[str, str]:
     model = get_model()
     kwargs: dict[str, Any] = {"vad_filter": True}
@@ -866,6 +1027,128 @@ async def register_with_invite(request: Request) -> dict[str, str]:
                 await asyncio.to_thread(_db_release_invite_slot, db_path, invite_code)
             except Exception as exc:
                 logger.error("Failed to rollback invite slot: %s", type(exc).__name__)
+
+
+@app.post("/api/push-test")
+async def push_test(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    token = _extract_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    user_id, _ = await authenticate_synapse_user(token, fetch_display_name=False)
+
+    if not _push_test_rate_limiter.allow(user_id, get_push_test_rate_limit_per_min()):
+        raise HTTPException(status_code=429, detail="Too Many Requests")
+
+    payload = await _read_json_object(request, allow_empty=True)
+    action = payload.get("action")
+    if not isinstance(action, str) or action not in ("start", "stop"):
+        raise HTTPException(status_code=400, detail="Invalid action")
+
+    raw_room_id = payload.get("room_id")
+    clean_room_id: Optional[str] = None
+    if raw_room_id is not None:
+        if not isinstance(raw_room_id, str) or len(raw_room_id) > 255:
+            raise HTTPException(status_code=400, detail="Invalid room_id")
+        if any(unicodedata.category(ch).startswith("C") for ch in raw_room_id):
+            raise HTTPException(status_code=400, detail="Invalid room_id")
+        stripped_room = raw_room_id.strip()
+        if stripped_room:
+            clean_room_id = stripped_room
+
+    valid_devices = await _fetch_user_webpush_devices(token)
+    sygnal_url = get_sygnal_internal_url()
+
+    if action == "stop":
+        remembered_room = await _cancel_user_push_test(user_id)
+        target_room = clean_room_id or remembered_room or "!push_test:gaziva"
+        if valid_devices:
+            end_event_id = f"$pushtest_end_{secrets.token_hex(8)}"
+            try:
+                await _post_sygnal_push_notification(
+                    sygnal_url=sygnal_url,
+                    base_devices=valid_devices,
+                    room_id=target_room,
+                    event_id=end_event_id,
+                    event_type="ru.gaziva.call.ring_end",
+                    sound="ring_end",
+                )
+            except (httpx.TimeoutException, httpx.RequestError) as exc:
+                logger.warning("Sygnal push-test stop failed: %s", type(exc).__name__)
+        return {"ok": True}
+
+    # action == "start"
+    if not valid_devices:
+        raise HTTPException(
+            status_code=400,
+            detail="На сервере нет активной Web Push подписки для этого аккаунта",
+        )
+
+    delay_sec = _parse_clamped_float(
+        payload.get("delay_sec"),
+        default=5.0,
+        min_val=0.0,
+        max_val=15.0,
+        field_name="delay_sec",
+    )
+    duration_sec = _parse_clamped_float(
+        payload.get("duration_sec"),
+        default=12.0,
+        min_val=6.0,
+        max_val=20.0,
+        field_name="duration_sec",
+    )
+    target_room = clean_room_id or "!push_test:gaziva"
+    ring_event_id = f"$pushtest_{secrets.token_hex(8)}"
+    end_event_id = f"$pushtest_end_{secrets.token_hex(8)}"
+
+    await _cancel_user_push_test(user_id)
+
+    async def _runner() -> None:
+        current_task = asyncio.current_task()
+        try:
+            await _push_test_sleep(delay_sec)
+            await _post_sygnal_push_notification(
+                sygnal_url=sygnal_url,
+                base_devices=valid_devices,
+                room_id=target_room,
+                event_id=ring_event_id,
+                event_type="ru.gaziva.call.ring",
+                sound="ring",
+            )
+            await _push_test_sleep(duration_sec)
+            await _post_sygnal_push_notification(
+                sygnal_url=sygnal_url,
+                base_devices=valid_devices,
+                room_id=target_room,
+                event_id=end_event_id,
+                event_type="ru.gaziva.call.ring_end",
+                sound="ring_end",
+            )
+        except asyncio.CancelledError:
+            raise
+        except (httpx.TimeoutException, httpx.RequestError) as exc:
+            logger.warning("Sygnal push-test delivery error: %s", type(exc).__name__)
+        except Exception as exc:
+            logger.error("Unexpected push-test task error: %s", type(exc).__name__)
+        finally:
+            if _active_push_tests.get(user_id) is current_task:
+                _active_push_tests.pop(user_id, None)
+                _active_push_test_rooms.pop(user_id, None)
+
+    task = asyncio.create_task(_runner())
+    _active_push_tests[user_id] = task
+    _active_push_test_rooms[user_id] = target_room
+
+    return {
+        "ok": True,
+        "devices": len(valid_devices),
+        "delay_sec": delay_sec,
+        "duration_sec": duration_sec,
+    }
 
 
 @app.post("/api/transcribe")

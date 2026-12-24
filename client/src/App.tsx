@@ -65,6 +65,7 @@ import { revokeAllCachedMediaUrls } from './matrix/media';
 import {
   disablePush,
   enablePush,
+  ensurePushSubscribedIfGranted,
   getPushStatus,
   type PushStatus,
 } from './matrix/push';
@@ -586,21 +587,22 @@ export function App() {
     roomsState.savedRoom,
   ]);
 
-  // Check Web Push status in workspace so we can prompt users to enable call notifications
+  // Auto-register Web Push when browser permission is already 'granted', and refresh status
   useEffect(() => {
-    if (screen !== 'workspace' || !client || pushPromptDismissed) return;
+    if (screen !== 'workspace' || !client) return;
     let cancelled = false;
-    void getPushStatus(client)
-      .then((status) => {
-        if (!cancelled) {
-          setPushStatus(status);
-        }
-      })
-      .catch(() => {});
+    void (async () => {
+      await ensurePushSubscribedIfGranted(client);
+      if (cancelled) return;
+      const status = await getPushStatus(client);
+      if (!cancelled) {
+        setPushStatus(status);
+      }
+    })().catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [screen, client, pushPromptDismissed, settingsOpen]);
+  }, [screen, client, settingsOpen]);
 
   const handleEnablePushPrompt = useCallback(async () => {
     if (!client || pushPromptBusy) return;
@@ -1014,7 +1016,9 @@ export function App() {
             push={pushStatus}
             busy={pushPromptBusy}
             error={pushPromptError}
+            canInstallPwa={pwaInstall.canInstall}
             onEnable={() => void handleEnablePushPrompt()}
+            onInstallPwa={() => void pwaInstall.promptInstall()}
             onDismiss={handleDismissPushPrompt}
           />
         ) : undefined

@@ -10,13 +10,17 @@ import {
 } from './lib/swBridge';
 import {
   CALL_RING_END_TYPE,
+  CALL_RING_TYPE,
   createSwCallState,
+  createSwEventCache,
+  getCachedOrFetchEvent,
+  parsePushPayloadData,
   processNotificationClick,
   processPushNotification,
+  type ParsedPushPayload,
   type SwFetchedMatrixEvent,
   type SwNotificationAction,
   type SwNotificationData,
-  type SwPushPayload,
 } from './lib/swCallPolicy';
 
 declare const self: ServiceWorkerGlobalScope & {
@@ -29,7 +33,11 @@ interface GazivaNotificationOptions extends NotificationOptions {
   actions?: SwNotificationAction[];
 }
 
+const CALL_FETCH_TIMEOUT_MS = 1800;
+const DEFAULT_FETCH_TIMEOUT_MS = 4000;
+
 const swCallState = createSwCallState();
+const swEventCache = createSwEventCache();
 
 self.addEventListener('install', () => {
   void self.skipWaiting();
@@ -56,40 +64,11 @@ self.addEventListener('message', (event: ExtendableMessageEvent) => {
   }
 });
 
-function parsePushPayload(event: PushEvent): SwPushPayload {
+function parsePushPayload(event: PushEvent): ParsedPushPayload {
   try {
-    const raw = event.data?.json() as Record<string, unknown> | undefined;
-    if (!raw || typeof raw !== 'object') {
-      return { roomId: null, eventId: null, unread: null };
-    }
-    const notif =
-      typeof raw.notification === 'object' && raw.notification !== null
-        ? (raw.notification as Record<string, unknown>)
-        : raw;
-
-    const roomId =
-      typeof notif.room_id === 'string' && notif.room_id.length > 0
-        ? notif.room_id
-        : null;
-    const eventId =
-      typeof notif.event_id === 'string' && notif.event_id.length > 0
-        ? notif.event_id
-        : null;
-
-    let unread: number | null = null;
-    const counts =
-      typeof notif.counts === 'object' && notif.counts !== null
-        ? (notif.counts as Record<string, unknown>)
-        : null;
-    if (counts && typeof counts.unread === 'number' && Number.isFinite(counts.unread)) {
-      unread = Math.max(0, Math.floor(counts.unread));
-    } else if (typeof notif.unread === 'number' && Number.isFinite(notif.unread)) {
-      unread = Math.max(0, Math.floor(notif.unread));
-    }
-
-    return { roomId, eventId, unread };
+    return parsePushPayloadData(event.data?.json());
   } catch {
-    return { roomId: null, eventId: null, unread: null };
+    return parsePushPayloadData(null);
   }
 }
 
@@ -97,9 +76,10 @@ async function fetchMatrixEvent(
   auth: SwAuthSnapshot,
   roomId: string,
   eventId: string,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
 ): Promise<SwFetchedMatrixEvent | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const base = auth.baseUrl.replace(/\/+$/, '');
     const url = `${base}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/event/${encodeURIComponent(eventId)}`;
@@ -164,12 +144,25 @@ async function handlePushEvent(event: PushEvent): Promise<void> {
     readSwAuthSnapshot(),
   ]);
 
-  await updateAppBadgeFromPush(payload.unread);
-
-  // Inspect event type via Matrix API when event_id_only payload & auth are available
+  // Inspect event type via Matrix API (cached across repeat ring pulses)
   let matrixEvent: SwFetchedMatrixEvent | null = null;
-  if (auth && payload.roomId && payload.eventId) {
-    matrixEvent = await fetchMatrixEvent(auth, payload.roomId, payload.eventId);
+  const { roomId, eventId } = payload;
+  if (auth && roomId && eventId) {
+    const timeoutMs =
+      payload.sound === 'ring' || payload.sound === 'ring_end'
+        ? CALL_FETCH_TIMEOUT_MS
+        : DEFAULT_FETCH_TIMEOUT_MS;
+    matrixEvent = await getCachedOrFetchEvent(
+      swEventCache,
+      roomId,
+      eventId,
+      () => fetchMatrixEvent(auth, roomId, eventId, timeoutMs),
+    );
+  }
+
+  // Skip app badge updates during incoming call ring pulses so badge numbers don't flash
+  if (payload.sound !== 'ring' && matrixEvent?.type !== CALL_RING_TYPE) {
+    await updateAppBadgeFromPush(payload.unread);
   }
 
   await processPushNotification(
@@ -223,11 +216,23 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
             includeUncontrolled: true,
           }),
         openWindow: (url) => self.clients.openWindow(url),
-        sendRingEnd: async (roomId, callId, reason) => {
+        sendRingEnd: async (roomId, callId, reason, eventId) => {
           const auth = await readSwAuthSnapshot();
-          if (auth) {
-            await sendSwCallRingEnd(auth, roomId, callId, reason);
+          if (!auth) return;
+          let resolvedCallId = callId;
+          if (resolvedCallId === '*' && eventId) {
+            const fetched = await getCachedOrFetchEvent(
+              swEventCache,
+              roomId,
+              eventId,
+              () => fetchMatrixEvent(auth, roomId, eventId, CALL_FETCH_TIMEOUT_MS),
+            );
+            const cid = fetched?.content?.call_id;
+            if (typeof cid === 'string' && cid) {
+              resolvedCallId = cid;
+            }
           }
+          await sendSwCallRingEnd(auth, roomId, resolvedCallId, reason);
         },
       },
     ),

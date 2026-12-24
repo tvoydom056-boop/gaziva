@@ -45,6 +45,10 @@
 		reverse_proxy whisper:8009
 	}
 
+	handle /api/push-test {
+		reverse_proxy whisper:8009
+	}
+
 	# SPA-клиент Gaziva
 	handle {
 		root * /srv/client

@@ -817,7 +817,7 @@ describe('useCall state machine', () => {
         'Gaziva',
         expect.objectContaining({
           body: 'Входящий звонок',
-          tag: 'call:c-unfocused',
+          tag: 'call:!dm:chat.gaziva.ru',
           data: expect.objectContaining({
             roomId: '!dm:chat.gaziva.ru',
             callId: 'c-unfocused',
@@ -843,16 +843,34 @@ describe('useCall state machine', () => {
       expect(showNotification).not.toHaveBeenCalled();
     });
 
-    it('auto-closes incoming call notification when window regains focus', async () => {
+    it('auto-closes incoming call notification by unified room tag and callId when window regains focus', async () => {
       isHidden = false;
       hasFocusSpy.mockReturnValue(false);
 
-      const closeNotif = vi.fn();
-      getNotifications.mockImplementation(async (filter?: { tag?: string }) =>
-        filter?.tag === 'call:c-focus-dismiss'
-          ? [{ tag: 'call:c-focus-dismiss', close: closeNotif }]
-          : [],
-      );
+      const closeRoomNotif = vi.fn();
+      const closeDataNotif = vi.fn();
+      const closeMsgNotif = vi.fn();
+      const roomTaggedNotif = {
+        tag: 'call:!dm:chat.gaziva.ru',
+        data: { roomId: '!dm:chat.gaziva.ru', callId: '*', isCall: true },
+        close: closeRoomNotif,
+      };
+      const callDataNotif = {
+        tag: 'call:legacy-other',
+        data: { roomId: '!other:chat.gaziva.ru', callId: 'c-focus-dismiss', isCall: true },
+        close: closeDataNotif,
+      };
+      const regularMsgNotif = {
+        tag: 'room:!dm:chat.gaziva.ru',
+        data: { roomId: '!dm:chat.gaziva.ru' },
+        close: closeMsgNotif,
+      };
+
+      getNotifications.mockImplementation(async (filter?: { tag?: string }) => {
+        if (!filter) return [roomTaggedNotif, callDataNotif, regularMsgNotif];
+        if (filter.tag === 'call:!dm:chat.gaziva.ru') return [roomTaggedNotif];
+        return [];
+      });
 
       const client = new FakeClient();
       renderWith(client);
@@ -863,7 +881,7 @@ describe('useCall state machine', () => {
         await Promise.resolve();
       });
       expect(showNotification).toHaveBeenCalledTimes(1);
-      expect(closeNotif).not.toHaveBeenCalled();
+      expect(closeRoomNotif).not.toHaveBeenCalled();
 
       // Still unfocused: visibilitychange must not dismiss
       await act(async () => {
@@ -871,18 +889,89 @@ describe('useCall state machine', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
-      expect(closeNotif).not.toHaveBeenCalled();
+      expect(closeRoomNotif).not.toHaveBeenCalled();
 
-      // User focuses the window: notification is dismissed
+      // User focuses the window: call notifications matching roomId or callId are dismissed once
       hasFocusSpy.mockReturnValue(true);
       await act(async () => {
         window.dispatchEvent(new Event('focus'));
         await Promise.resolve();
         await Promise.resolve();
+        await Promise.resolve();
       });
 
+      expect(getNotifications).toHaveBeenCalledWith({ tag: 'call:!dm:chat.gaziva.ru' });
       expect(getNotifications).toHaveBeenCalledWith({ tag: 'call:c-focus-dismiss' });
-      expect(closeNotif).toHaveBeenCalledTimes(1);
+      expect(closeRoomNotif).toHaveBeenCalledTimes(1);
+      expect(closeDataNotif).toHaveBeenCalledTimes(1);
+      expect(closeMsgNotif).not.toHaveBeenCalled();
+    });
+
+    it('closes room-tagged SW call notification when answering or rejecting in-app', async () => {
+      const liveNotifs = new Set<{
+        tag: string;
+        data: { roomId: string; callId: string; isCall: boolean };
+        close: ReturnType<typeof vi.fn>;
+      }>();
+      getNotifications.mockImplementation(async (filter?: { tag?: string }) => {
+        const all = [...liveNotifs];
+        return filter?.tag ? all.filter((n) => n.tag === filter.tag) : all;
+      });
+
+      const client = new FakeClient();
+      renderWith(client);
+
+      const closeOnAnswer = vi.fn();
+      const notif1 = {
+        tag: 'call:!dm:chat.gaziva.ru',
+        data: { roomId: '!dm:chat.gaziva.ru', callId: '*', isCall: true },
+        close: closeOnAnswer,
+      };
+      closeOnAnswer.mockImplementation(() => {
+        liveNotifs.delete(notif1);
+      });
+      liveNotifs.add(notif1);
+
+      const incoming1 = new FakeCall('c-ans-tag', '!dm:chat.gaziva.ru', 'ringing');
+      act(() => {
+        client.emit('Call.incoming', incoming1);
+      });
+      await act(async () => {
+        await latest!.answer();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(closeOnAnswer).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        latest!.hangup();
+        vi.advanceTimersByTime(5000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const closeOnReject = vi.fn();
+      const notif2 = {
+        tag: 'call:!dm:chat.gaziva.ru',
+        data: { roomId: '!dm:chat.gaziva.ru', callId: '*', isCall: true },
+        close: closeOnReject,
+      };
+      closeOnReject.mockImplementation(() => {
+        liveNotifs.delete(notif2);
+      });
+      liveNotifs.add(notif2);
+
+      const incoming2 = new FakeCall('c-rej-tag', '!dm:chat.gaziva.ru', 'ringing');
+      act(() => {
+        client.emit('Call.incoming', incoming2);
+      });
+      await act(async () => {
+        latest!.reject();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(closeOnReject).toHaveBeenCalled();
     });
   });
 

@@ -43,6 +43,7 @@ services:
       SYGNAL_CONF: /sygnal/sygnal.yaml
     volumes:
       - ./infra/sygnal:/sygnal:ro
+      - ./infra/sygnal/webpushpushkin.py:/usr/local/lib/python3.11/site-packages/sygnal/webpushpushkin.py:ro
     networks:
       - gaziva
     restart: unless-stopped
@@ -52,6 +53,7 @@ services:
     restart: unless-stopped
     environment:
       SYNAPSE_INTERNAL_URL: http://synapse:8008
+      SYGNAL_INTERNAL_URL: http://sygnal:5000
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
       SYNAPSE_REGISTRATION_SHARED_SECRET: ${SYNAPSE_REGISTRATION_SHARED_SECRET:?Set SYNAPSE_REGISTRATION_SHARED_SECRET in .env}
       INVITES_DB_PATH: /data/invites.db

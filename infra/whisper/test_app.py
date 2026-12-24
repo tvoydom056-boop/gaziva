@@ -206,6 +206,26 @@ class _LocalAdapterClient:
 
     def __init__(self) -> None:
         self.last_request: Any = None
+        self._loop = asyncio.new_event_loop()
+        self._loop_thread = threading.Thread(
+            target=self._loop.run_forever,
+            name="whisper_test_loop",
+            daemon=True,
+        )
+        self._loop_thread.start()
+
+    def _run(self, coro: Any) -> Any:
+        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return fut.result(timeout=10.0)
+
+    def close(self) -> None:
+        try:
+            self._run(whisper_app.cancel_all_push_tests())
+        except Exception:
+            pass
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._loop_thread.join(timeout=3.0)
+        self._loop.close()
 
     @staticmethod
     def _extract_auth(headers: Optional[dict[str, str]]) -> Optional[str]:
@@ -230,16 +250,16 @@ class _LocalAdapterClient:
 
         try:
             if path == "/health":
-                return _SimpleResponse(200, asyncio.run(whisper_app.health()))
+                return _SimpleResponse(200, self._run(whisper_app.health()))
             if path == "/api/invites":
-                return _SimpleResponse(200, asyncio.run(whisper_app.list_invites(authorization=auth)))
+                return _SimpleResponse(200, self._run(whisper_app.list_invites(authorization=auth)))
             if path.startswith("/api/invites/"):
                 rest = path[len("/api/invites/"):]
                 if rest.endswith("/preview"):
                     code = rest[:-len("/preview")]
                 else:
                     code = rest
-                return _SimpleResponse(200, asyncio.run(whisper_app.preview_invite(code=code, request=req)))
+                return _SimpleResponse(200, self._run(whisper_app.preview_invite(code=code, request=req)))
             return _SimpleResponse(404, {"detail": "Not Found"})
         except HTTPException as exc:
             return _SimpleResponse(exc.status_code, {"detail": exc.detail})
@@ -270,18 +290,23 @@ class _LocalAdapterClient:
 
         try:
             if path == "/api/transcribe":
-                payload = asyncio.run(
+                payload = self._run(
                     whisper_app.transcribe(request=req, authorization=auth, language=language)
                 )
                 return _SimpleResponse(200, payload)
             if path == "/api/invites":
-                payload = asyncio.run(
+                payload = self._run(
                     whisper_app.create_invite(request=req, authorization=auth)
                 )
                 return _SimpleResponse(200, payload)
             if path == "/api/register":
-                payload = asyncio.run(
+                payload = self._run(
                     whisper_app.register_with_invite(request=req)
+                )
+                return _SimpleResponse(200, payload)
+            if path == "/api/push-test":
+                payload = self._run(
+                    whisper_app.push_test(request=req, authorization=auth)
                 )
                 return _SimpleResponse(200, payload)
             return _SimpleResponse(404, {"detail": "Not Found"})
@@ -298,7 +323,7 @@ class _LocalAdapterClient:
         try:
             if path.startswith("/api/invites/"):
                 code = path[len("/api/invites/"):]
-                payload = asyncio.run(
+                payload = self._run(
                     whisper_app.delete_invite(code=code, authorization=auth)
                 )
                 return _SimpleResponse(200, payload)
@@ -396,12 +421,14 @@ class WhisperServiceTests(unittest.TestCase):
                 "WHISPER_TEMP_DIR": self.tmp_dir,
                 "MAX_AUDIO_BYTES": str(1024 * 1024),
                 "SYNAPSE_INTERNAL_URL": "http://synapse:8008",
+                "SYGNAL_INTERNAL_URL": "http://sygnal:5000",
                 "SYNAPSE_TIMEOUT_SEC": "2.0",
                 "SYNAPSE_REGISTRATION_SHARED_SECRET": self.shared_secret,
                 "DOMAIN": self.domain,
                 "INVITES_DB_PATH": self.db_path,
                 "REGISTER_RATE_LIMIT_PER_MIN": "5",
                 "PREVIEW_RATE_LIMIT_PER_MIN": "20",
+                "PUSH_TEST_RATE_LIMIT_PER_MIN": "10",
             },
             clear=False,
         )
@@ -412,10 +439,17 @@ class WhisperServiceTests(unittest.TestCase):
             from fastapi.testclient import TestClient
 
             self.client: Any = TestClient(whisper_app.app)
+            self.client.__enter__()
         else:
             self.client = _LocalAdapterClient()
 
     def tearDown(self) -> None:
+        if HAS_REAL_DEPS:
+            self.client.__exit__(None, None, None)
+        elif hasattr(self.client, "close"):
+            self.client.close()
+        whisper_app._active_push_tests.clear()
+        whisper_app._active_push_test_rooms.clear()
         whisper_app.reset_rate_limiters()
         self._env_patch.stop()
         self._tmp_dir_obj.cleanup()
@@ -1150,6 +1184,218 @@ class WhisperServiceTests(unittest.TestCase):
             self.assertNotIn(sensitive, combined_logs)
             self.assertNotIn(sensitive, str(resp_fail.json()))
             self.assertNotIn(sensitive, str(resp_ok.json()))
+
+    def test_16_push_test_requires_valid_token_and_active_pusher(self) -> None:
+        # 1) Без заголовка Authorization -> 401
+        r_no_auth = self.client.post("/api/push-test", json={"action": "start"})
+        self.assertEqual(r_no_auth.status_code, 401)
+
+        # 2) Невалидный токен (Synapse whoami 401) -> 401
+        mock_401 = _make_router_async_client(
+            get_handler=lambda url, h: _json_response(401, {"errcode": "M_UNKNOWN_TOKEN"}),
+        )
+        with mock.patch.object(whisper_app.httpx, "AsyncClient", mock_401):
+            r_bad_tok = self.client.post(
+                "/api/push-test",
+                headers={"Authorization": "Bearer invalid_tok"},
+                json={"action": "start"},
+            )
+        self.assertEqual(r_bad_tok.status_code, 401)
+
+        # 3) У пользователя 0 Web Push подписок в Synapse -> 400 с понятной ошибкой
+        def get_zero_pushers(url: str, headers: dict[str, str]) -> Any:
+            if url.endswith("/account/whoami"):
+                return _json_response(200, {"user_id": "@stefan:chat.gaziva.test"})
+            if url.endswith("/pushers"):
+                return _json_response(
+                    200,
+                    {
+                        "pushers": [
+                            {"kind": "email", "app_id": "m.email", "pushkey": "a@b.c", "data": {}}
+                        ]
+                    },
+                )
+            raise AssertionError(f"Unexpected GET {url}")
+
+        mock_empty = _make_router_async_client(get_handler=get_zero_pushers)
+        with mock.patch.object(whisper_app.httpx, "AsyncClient", mock_empty):
+            r_zero = self.client.post(
+                "/api/push-test",
+                headers={"Authorization": "Bearer valid_tok"},
+                json={"action": "start"},
+            )
+        self.assertEqual(r_zero.status_code, 400)
+        self.assertEqual(
+            r_zero.json()["detail"],
+            "На сервере нет активной Web Push подписки для этого аккаунта",
+        )
+
+    def test_17_push_test_start_delivers_ring_then_ring_end_to_sygnal(self) -> None:
+        sygnal_posts: list[tuple[str, dict[str, Any]]] = []
+        slept_durations: list[float] = []
+        sequence_done = threading.Event()
+
+        def handle_get(url: str, headers: dict[str, str]) -> Any:
+            self.assertEqual(headers.get("Authorization"), "Bearer tok_stefan")
+            if url == "http://synapse:8008/_matrix/client/v3/account/whoami":
+                return _json_response(200, {"user_id": "@stefan:chat.gaziva.test"})
+            if url == "http://synapse:8008/_matrix/client/v3/pushers":
+                return _json_response(
+                    200,
+                    {
+                        "pushers": [
+                            {
+                                "kind": "http",
+                                "app_id": "ru.gaziva.web",
+                                "pushkey": "p256dh_android_key",
+                                "data": {
+                                    "url": "http://sygnal:5000/_matrix/push/v1/notify",
+                                    "format": "event_id_only",
+                                    "endpoint": "https://fcm.googleapis.com/fcm/send/secret_ep",
+                                    "auth": "secret_auth_bytes",
+                                },
+                            }
+                        ]
+                    },
+                )
+            raise AssertionError(f"Unexpected GET {url}")
+
+        def handle_post(url: str, headers: dict[str, str], payload: dict[str, Any]) -> Any:
+            sygnal_posts.append((url, payload))
+            if len(sygnal_posts) >= 2:
+                sequence_done.set()
+            return _json_response(200, {"rejected": []})
+
+        async def fast_sleep(seconds: float) -> None:
+            slept_durations.append(seconds)
+            await asyncio.sleep(0)
+
+        router = _make_router_async_client(get_handler=handle_get, post_handler=handle_post)
+        with (
+            mock.patch.object(whisper_app.httpx, "AsyncClient", router),
+            mock.patch.object(whisper_app, "_push_test_sleep", side_effect=fast_sleep),
+        ):
+            resp = self.client.post(
+                "/api/push-test",
+                headers={"Authorization": "Bearer tok_stefan"},
+                json={
+                    "action": "start",
+                    "room_id": "!saved_stefan:chat.gaziva.test",
+                    "delay_sec": 0,
+                    "duration_sec": 12,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(
+                resp.json(),
+                {
+                    "ok": True,
+                    "devices": 1,
+                    "delay_sec": 0.0,
+                    "duration_sec": 12.0,
+                },
+            )
+            self.assertTrue(sequence_done.wait(timeout=3.0))
+            # Give the task's finally block a tick to remove itself from _active_push_tests
+            time.sleep(0.02)
+
+        self.assertEqual(slept_durations, [0.0, 12.0])
+        self.assertEqual(len(sygnal_posts), 2)
+
+        ring_url, ring_body = sygnal_posts[0]
+        self.assertEqual(ring_url, "http://sygnal:5000/_matrix/push/v1/notify")
+        ring_notif = ring_body["notification"]
+        self.assertEqual(ring_notif["prio"], "high")
+        self.assertEqual(ring_notif["room_id"], "!saved_stefan:chat.gaziva.test")
+        self.assertEqual(ring_notif["type"], "ru.gaziva.call.ring")
+        self.assertTrue(str(ring_notif["event_id"]).startswith("$pushtest_"))
+        self.assertEqual(len(ring_notif["devices"]), 1)
+        ring_dev = ring_notif["devices"][0]
+        self.assertEqual(ring_dev["app_id"], "ru.gaziva.web")
+        self.assertEqual(ring_dev["pushkey"], "p256dh_android_key")
+        self.assertEqual(ring_dev["tweaks"], {"sound": "ring"})
+        self.assertNotIn("url", ring_dev["data"])
+        self.assertEqual(ring_dev["data"]["format"], "event_id_only")
+
+        end_url, end_body = sygnal_posts[1]
+        self.assertEqual(end_url, "http://sygnal:5000/_matrix/push/v1/notify")
+        end_notif = end_body["notification"]
+        self.assertEqual(end_notif["prio"], "high")
+        self.assertEqual(end_notif["room_id"], "!saved_stefan:chat.gaziva.test")
+        self.assertEqual(end_notif["type"], "ru.gaziva.call.ring_end")
+        self.assertEqual(end_notif["devices"][0]["tweaks"], {"sound": "ring_end"})
+        self.assertEqual(whisper_app._active_push_tests, {})
+
+    def test_18_push_test_stop_cancels_running_task_and_sends_immediate_ring_end(self) -> None:
+        sygnal_posts: list[tuple[str, dict[str, Any]]] = []
+        entered_delay_sleep = threading.Event()
+
+        def handle_get(url: str, headers: dict[str, str]) -> Any:
+            if url.endswith("/account/whoami"):
+                return _json_response(200, {"user_id": "@alice:chat.gaziva.test"})
+            if url.endswith("/pushers"):
+                return _json_response(
+                    200,
+                    {
+                        "pushers": [
+                            {
+                                "kind": "http",
+                                "app_id": "ru.gaziva.web",
+                                "pushkey": "p256dh_alice",
+                                "data": {
+                                    "endpoint": "https://fcm.googleapis.com/fcm/send/alice_ep",
+                                    "auth": "alice_auth",
+                                },
+                            }
+                        ]
+                    },
+                )
+            raise AssertionError(f"Unexpected GET {url}")
+
+        def handle_post(url: str, headers: dict[str, str], payload: dict[str, Any]) -> Any:
+            sygnal_posts.append((url, payload))
+            return _json_response(200, {"rejected": []})
+
+        async def blocking_sleep(seconds: float) -> None:
+            entered_delay_sleep.set()
+            await asyncio.sleep(30.0)
+
+        router = _make_router_async_client(get_handler=handle_get, post_handler=handle_post)
+        with (
+            mock.patch.object(whisper_app.httpx, "AsyncClient", router),
+            mock.patch.object(whisper_app, "_push_test_sleep", side_effect=blocking_sleep),
+        ):
+            r_start = self.client.post(
+                "/api/push-test",
+                headers={"Authorization": "Bearer tok_alice"},
+                json={
+                    "action": "start",
+                    "room_id": "!alice_saved:chat.gaziva.test",
+                    "delay_sec": 99,  # Clamped to 15.0
+                    "duration_sec": 1,  # Clamped to 6.0
+                },
+            )
+            self.assertEqual(r_start.status_code, 200)
+            self.assertEqual(r_start.json()["delay_sec"], 15.0)
+            self.assertEqual(r_start.json()["duration_sec"], 6.0)
+            self.assertTrue(entered_delay_sleep.wait(timeout=2.0))
+            self.assertEqual(len(sygnal_posts), 0)
+
+            # Now stop without repeating room_id: must cancel task & send ring_end for remembered room
+            r_stop = self.client.post(
+                "/api/push-test",
+                headers={"Authorization": "Bearer tok_alice"},
+                json={"action": "stop"},
+            )
+            self.assertEqual(r_stop.status_code, 200)
+            self.assertEqual(r_stop.json(), {"ok": True})
+
+        self.assertEqual(whisper_app._active_push_tests, {})
+        self.assertEqual(len(sygnal_posts), 1)
+        stop_notif = sygnal_posts[0][1]["notification"]
+        self.assertEqual(stop_notif["room_id"], "!alice_saved:chat.gaziva.test")
+        self.assertEqual(stop_notif["type"], "ru.gaziva.call.ring_end")
+        self.assertEqual(stop_notif["devices"][0]["tweaks"], {"sound": "ring_end"})
 
 
 if __name__ == "__main__":

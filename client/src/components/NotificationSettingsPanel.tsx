@@ -42,6 +42,9 @@ interface NotificationSettingsPanelProps {
   pushError: string | null;
   onTogglePush: () => void;
   onTestPush: () => void;
+  onServerCallTest?: () => void;
+  serverCallTestPhase?: 'idle' | 'countdown' | 'ringing';
+  serverCallTestSecLeft?: number;
   onOpenCallDevices?: () => void;
   onCallsInMutedChanged?: (allowCalls: boolean) => void;
 }
@@ -167,6 +170,9 @@ export function NotificationSettingsPanel({
   pushError,
   onTogglePush,
   onTestPush,
+  onServerCallTest,
+  serverCallTestPhase = 'idle',
+  serverCallTestSecLeft,
   onOpenCallDevices,
   onCallsInMutedChanged,
 }: NotificationSettingsPanelProps) {
@@ -991,6 +997,43 @@ export function NotificationSettingsPanel({
           Отправить тестовое уведомление
         </button>
 
+        <button
+          type="button"
+          disabled={!push.enabled}
+          onClick={() => onServerCallTest?.()}
+          data-testid="server-call-push-test"
+          className={`w-full min-h-11 px-4 rounded-xl border text-[14px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+            serverCallTestPhase !== 'idle'
+              ? 'bg-warning-bg border-warning-border text-warning-text hover:opacity-90'
+              : 'bg-accent-soft border-accent-solid/45 text-accent-text hover:text-text-primary'
+          }`}
+        >
+          {serverCallTestPhase !== 'idle'
+            ? 'Остановить проверку'
+            : 'Проверить фоновый звонок (через 5 с)'}
+        </button>
+
+        {serverCallTestPhase === 'countdown' && (
+          <p
+            role="status"
+            data-testid="server-call-test-status"
+            className="p-2.5 rounded-xl bg-accent-soft border border-accent-solid/45 text-accent-text text-[12px] leading-[17px]"
+          >
+            Сверните Gaziva или заблокируйте телефон — тестовый звонок через{' '}
+            {serverCallTestSecLeft ?? 5} с…
+          </p>
+        )}
+
+        {serverCallTestPhase === 'ringing' && (
+          <p
+            role="status"
+            data-testid="server-call-test-status"
+            className="p-2.5 rounded-xl bg-online/15 border border-online/35 text-online text-[12px] leading-[17px]"
+          >
+            Идёт тестовый звонок с сервера ({serverCallTestSecLeft ?? 12} с)…
+          </p>
+        )}
+
         {/* Честное описание ограничений браузера */}
         <div className="p-3 rounded-xl bg-canvas border border-border-subtle text-[12px] leading-[17px] text-text-secondary space-y-1">
           <p className="font-semibold text-text-primary">
@@ -1001,6 +1044,9 @@ export function NotificationSettingsPanel({
           </p>
           <p>
             • Когда приложение полностью закрыто, браузеры не позволяют играть свой аудиофайл — приходит системное уведомление со звуком ОС (на Android с вибрацией и кнопками «Ответить / Отклонить», на iPhone — стандартное уведомление iOS).
+          </p>
+          <p>
+            • На Android (Xiaomi, Samsung, Honor): удерживайте уведомление Gaziva → включите „Звук“ и „Всплывающие уведомления на экране“, а для Chrome отключите жёсткую экономию заряда.
           </p>
           <p>
             • На компьютере (Windows/macOS) для звонков при закрытом окне включите в Chrome/Edge работу фоновых сервисов в настройках системы браузера.

@@ -177,7 +177,7 @@ function showIncomingCallNotification(roomId: string, callId: string): void {
   if (focused) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-  const tag = `call:${callId}`;
+  const tag = `call:${roomId}`;
   const url = `/?room=${encodeURIComponent(roomId)}&call=${encodeURIComponent(callId)}`;
   // Без имени собеседника: уведомление видно на экране блокировки
   void navigator.serviceWorker.ready
@@ -203,25 +203,52 @@ function showIncomingCallNotification(roomId: string, callId: string): void {
     .catch(() => {});
 }
 
-function closeIncomingCallNotification(callId?: string | null): void {
+function closeIncomingCallNotification(
+  callId?: string | null,
+  roomId?: string | null,
+): void {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   void navigator.serviceWorker
     .getRegistration()
     .then(async (reg) => {
       if (!reg) return;
-      const tags = callId
-        ? [`call:${callId}`, LEGACY_CALL_NOTIFICATION_TAG]
-        : [LEGACY_CALL_NOTIFICATION_TAG];
-      for (const tag of tags) {
-        const list = await reg.getNotifications({ tag }).catch(() => []);
-        list.forEach((n) => n.close());
+      const closed = new Set<Notification>();
+      const closeOnce = (n: Notification) => {
+        if (closed.has(n)) return;
+        closed.add(n);
+        n.close();
+      };
+
+      const tags: string[] = [LEGACY_CALL_NOTIFICATION_TAG];
+      if (roomId) tags.push(`call:${roomId}`);
+      if (callId && `call:${callId}` !== `call:${roomId}`) tags.push(`call:${callId}`);
+
+      const [byTags, all] = await Promise.all([
+        Promise.all(tags.map((tag) => reg.getNotifications({ tag }).catch(() => []))),
+        reg.getNotifications().catch(() => []),
+      ]);
+
+      for (const list of byTags) {
+        list.forEach(closeOnce);
       }
-      if (!callId) {
-        const all = await reg.getNotifications().catch(() => []);
-        all.forEach((n) => {
-          if (n.tag.startsWith('call:')) n.close();
-        });
-      }
+
+      all.forEach((n) => {
+        const tag = typeof n.tag === 'string' ? n.tag : '';
+        if (!callId && !roomId) {
+          if (tag.startsWith('call:')) closeOnce(n);
+          return;
+        }
+        if (tag.startsWith('room:') || tag === 'gaziva-new') return;
+        const data = (n.data ?? undefined) as
+          | { callId?: string | null; roomId?: string | null; isCall?: boolean }
+          | undefined;
+        if (
+          (roomId && (tag === `call:${roomId}` || data?.roomId === roomId)) ||
+          (callId && (tag === `call:${callId}` || data?.callId === callId))
+        ) {
+          closeOnce(n);
+        }
+      });
     })
     .catch(() => {});
 }
@@ -511,7 +538,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         screenshareBusyRef.current = false;
         pendingMuteRef.current = null;
         if (callRef.current === call) callRef.current = null;
-        closeIncomingCallNotification(callId);
+        closeIncomingCallNotification(callId, call.roomId);
 
         // Notify closed-app SW that ringing has ended (only if we actually sent a ring)
         if (direction === 'outgoing' && !wasConnectedRef.current && ringSent) {
@@ -645,7 +672,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     const call = callRef.current;
     if (!client || !call || call.callHasEnded() || answeredRef.current) return;
     answeredRef.current = true;
-    closeIncomingCallNotification(call.callId);
+    closeIncomingCallNotification(call.callId, call.roomId);
     clearBlockedPendingEvents(client, call.roomId);
     void sendCallRingEndSignal(client, call.roomId, call.callId, 'answered');
     const currentPrefs = getCallPrefs();
@@ -764,7 +791,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         !answeredRef.current &&
         (content.reason === 'answered' || content.reason === 'cancelled')
       ) {
-        closeIncomingCallNotification(current.callId);
+        closeIncomingCallNotification(current.callId, current.roomId);
       }
     };
     client.on(RoomEvent.Timeline, onTimeline);
@@ -796,7 +823,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       const focused =
         !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
       if (focused) {
-        closeIncomingCallNotification(activeCallId);
+        closeIncomingCallNotification(activeCallId, activeRoomId);
       }
     };
 
@@ -806,7 +833,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       window.removeEventListener('focus', dismissIfFocused);
       document.removeEventListener('visibilitychange', dismissIfFocused);
     };
-  }, [phase, activeCallId]);
+  }, [phase, activeCallId, activeRoomId]);
   useEffect(() => {
     let soundHandle: SoundHandle | null = null;
     let vibHandle: VibrationHandle | null = null;
@@ -983,7 +1010,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       setActiveCall(null);
       return;
     }
-    closeIncomingCallNotification(call.callId);
+    closeIncomingCallNotification(call.callId, call.roomId);
     if (client) {
       clearBlockedPendingEvents(client, call.roomId);
       void sendCallRingEndSignal(client, call.roomId, call.callId, 'declined');

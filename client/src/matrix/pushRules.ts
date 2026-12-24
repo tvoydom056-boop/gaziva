@@ -117,7 +117,10 @@ export async function ensureCallPushRules(client: MatrixClient): Promise<void> {
             pattern: CALL_RING_END_EVENT_TYPE,
           },
         ],
-        actions: [PushRuleActionName.Notify],
+        actions: [
+          PushRuleActionName.Notify,
+          { set_tweak: TweakName.Sound, value: 'ring_end' },
+        ],
       },
       { after: CALL_RING_RULE_ID },
     );
@@ -166,7 +169,7 @@ export async function setServerRoomMute(
         actions: [],
       },
       callsInMutedChats
-        ? { after: CALL_RING_RULE_ID }
+        ? { after: CALL_RING_END_RULE_ID }
         : { before: CALL_RING_RULE_ID },
     );
   } catch {
