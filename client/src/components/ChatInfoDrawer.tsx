@@ -1,6 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
+import { useNotificationPrefs } from '../hooks/useNotificationPrefs';
+import {
+  customSoundIdToPreset,
+  listCustomSounds,
+  type CustomSoundMeta,
+} from '../lib/customSounds';
 import { buildProfileLink, extractLocalpart } from '../lib/inviteLinks';
+import {
+  formatMuteRemaining,
+  MUTE_FOREVER,
+  setRoomSoundLocal,
+} from '../lib/notificationPrefs';
+import {
+  MESSAGE_SOUND_PRESETS,
+  playSoundOnce,
+  RINGTONE_PRESETS,
+} from '../lib/soundEngine';
 import type { TimelineMessage } from '../lib/timelineAggregator';
 import {
   downloadAndDecryptBlobUrl,
@@ -33,6 +49,7 @@ export interface ChatInfoDrawerProps {
   onClose: () => void;
   onOpenSearch: () => void;
   onToggleMute: () => void;
+  onSetRoomMute?: (muteUntil: number | null) => void;
   onOpenLightbox: (data: LightboxImageData) => void;
   onMemberInvited?: () => void;
 }
@@ -143,13 +160,25 @@ export function ChatInfoDrawer({
   onClose,
   onOpenSearch,
   onToggleMute,
+  onSetRoomMute,
   onOpenLightbox,
   onMemberInvited,
 }: ChatInfoDrawerProps) {
+  const notifPrefs = useNotificationPrefs();
   const [tab, setTab] = useState<InfoTab>('media');
   const [copiedLink, setCopiedLink] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [muteMenuOpen, setMuteMenuOpen] = useState(false);
+  const [customSounds, setCustomSounds] = useState<CustomSoundMeta[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    void listCustomSounds().then(setCustomSounds);
+  }, [open]);
+
+  const roomOverride = notifPrefs.rooms[roomId];
+  const muteRemaining = formatMuteRemaining(roomOverride?.muteUntil);
 
   // Add member panel (groups)
   const [addMemberOpen, setAddMemberOpen] = useState(false);
@@ -473,7 +502,18 @@ export function ChatInfoDrawer({
 
               <button
                 type="button"
-                onClick={onToggleMute}
+                onClick={() => {
+                  if (onSetRoomMute) {
+                    if (isMuted) {
+                      onSetRoomMute(null);
+                      setMuteMenuOpen(false);
+                    } else {
+                      setMuteMenuOpen((v) => !v);
+                    }
+                  } else {
+                    onToggleMute();
+                  }
+                }}
                 aria-pressed={isMuted}
                 className={`min-h-11 px-2 py-2 rounded-2xl border flex flex-col items-center justify-center gap-1 text-[12px] font-medium transition-colors cursor-pointer ${
                   isMuted
@@ -484,7 +524,13 @@ export function ChatInfoDrawer({
                 <span className="text-[15px] leading-none" aria-hidden="true">
                   {isMuted ? '🔇' : '🔔'}
                 </span>
-                <span>{isMuted ? 'Без звука' : 'Звук'}</span>
+                <span className="truncate max-w-full">
+                  {isMuted
+                    ? muteRemaining && muteRemaining !== 'навсегда'
+                      ? muteRemaining
+                      : 'Без звука'
+                    : 'Звук'}
+                </span>
               </button>
 
               {isGroup ? (
@@ -536,6 +582,126 @@ export function ChatInfoDrawer({
                 </button>
               )}
             </div>
+
+            {/* Mute duration picker */}
+            {muteMenuOpen && onSetRoomMute && !isMuted && (
+              <div className="mt-2.5 w-full grid grid-cols-2 gap-1.5 animate-pop-in">
+                {[
+                  { label: 'На 1 час', ms: 3_600_000 },
+                  { label: 'На 8 часов', ms: 8 * 3_600_000 },
+                  { label: 'На 2 дня', ms: 48 * 3_600_000 },
+                  { label: 'Навсегда', ms: null },
+                ].map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => {
+                      onSetRoomMute(
+                        opt.ms === null ? MUTE_FOREVER : Date.now() + opt.ms,
+                      );
+                      setMuteMenuOpen(false);
+                    }}
+                    className="h-9 px-2 rounded-xl bg-surface hover:bg-surface-elevated border border-border-default text-[12px] font-medium text-text-primary cursor-pointer"
+                  >
+                    🔇 {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Per-chat sound & contact ringtone */}
+            {!isSaved && (
+              <div className="mt-3 w-full space-y-2 text-left pt-3 border-t border-border-subtle">
+                <div className="flex items-center gap-1.5">
+                  <label className="min-w-0 flex-1 flex flex-col gap-0.5">
+                    <span className="text-[11px] text-text-muted">Звук чата</span>
+                    <select
+                      aria-label="Звук чата"
+                      value={roomOverride?.soundId ?? ''}
+                      onChange={(e) =>
+                        setRoomSoundLocal(roomId, { soundId: e.target.value })
+                      }
+                      className="w-full h-9 px-2.5 rounded-xl bg-surface border border-border-default text-[12.5px] text-text-primary cursor-pointer"
+                    >
+                      <option value="">По умолчанию</option>
+                      {MESSAGE_SOUND_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                      {customSounds.map((s) => (
+                        <option key={s.id} value={customSoundIdToPreset(s.id)}>
+                          ♪ {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sid =
+                        roomOverride?.soundId ||
+                        (isGroup
+                          ? notifPrefs.group.soundId
+                          : notifPrefs.direct.soundId);
+                      playSoundOnce(sid, {
+                        volume: notifPrefs.volume,
+                        deviceId: notifPrefs.outputDeviceId,
+                      });
+                    }}
+                    aria-label="Прослушать звук чата"
+                    className="shrink-0 self-end w-9 h-9 rounded-xl bg-surface border border-border-default text-text-primary hover:bg-surface-elevated flex items-center justify-center text-[12px] cursor-pointer"
+                  >
+                    ▶
+                  </button>
+                </div>
+
+                {!isGroup && (
+                  <div className="flex items-center gap-1.5">
+                    <label className="min-w-0 flex-1 flex flex-col gap-0.5">
+                      <span className="text-[11px] text-text-muted">
+                        Рингтон контакта
+                      </span>
+                      <select
+                        aria-label="Рингтон контакта"
+                        value={roomOverride?.ringtoneId ?? ''}
+                        onChange={(e) =>
+                          setRoomSoundLocal(roomId, { ringtoneId: e.target.value })
+                        }
+                        className="w-full h-9 px-2.5 rounded-xl bg-surface border border-border-default text-[12.5px] text-text-primary cursor-pointer"
+                      >
+                        <option value="">По умолчанию</option>
+                        {RINGTONE_PRESETS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                        {customSounds.map((s) => (
+                          <option key={s.id} value={customSoundIdToPreset(s.id)}>
+                            ♪ {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rid =
+                          roomOverride?.ringtoneId || notifPrefs.calls.ringtoneId;
+                        playSoundOnce(rid === 'classic' ? 'bell' : rid, {
+                          volume: notifPrefs.calls.ringVolume,
+                          deviceId: notifPrefs.calls.ringtoneDeviceId,
+                        });
+                      }}
+                      aria-label="Прослушать рингтон контакта"
+                      className="shrink-0 self-end w-9 h-9 rounded-xl bg-surface border border-border-default text-text-primary hover:bg-surface-elevated flex items-center justify-center text-[12px] cursor-pointer"
+                    >
+                      ▶
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Section Tabs */}

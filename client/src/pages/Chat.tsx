@@ -8,13 +8,16 @@ import {
 } from 'react';
 import { KnownMembership, type MatrixClient, type Room } from 'matrix-js-sdk';
 import { ChatHeader, type GroupMemberEntry } from '../components/ChatHeader';
+import { ChatCallBanner } from '../components/call/ChatCallBanner';
 import { ConnectionBanner } from '../components/ConnectionBanner';
+import { ForwardModal } from '../components/ForwardModal';
 import { IdentityWarning } from '../components/IdentityWarning';
 import type { LightboxImageData } from '../components/Lightbox';
 import { MessageInput } from '../components/MessageInput';
 import { MessageList } from '../components/MessageList';
 import { PwaUpdateBanner } from '../components/PwaUpdateBanner';
 import { RecoveryKeyDialog } from '../components/RecoveryKeyDialog';
+import type { ActiveCallView } from '../hooks/useCall';
 import { useConnection } from '../hooks/useConnection';
 import { usePartner } from '../hooks/usePartner';
 import { useTimeline } from '../hooks/useTimeline';
@@ -25,6 +28,7 @@ import {
   type TimelineMessage,
 } from '../lib/timelineAggregator';
 import { restoreWithRecoveryKey } from '../matrix/crypto';
+import { forwardMessagesToRoom } from '../matrix/forward';
 import type { ChatListItem } from '../matrix/rooms';
 
 const LazyLightbox = lazy(() => import('../components/Lightbox'));
@@ -40,13 +44,19 @@ interface ChatPageProps {
   onApplyUpdate: () => void;
   onDismissUpdate: () => void;
   onToggleMute?: () => void;
+  onSetRoomMute?: (muteUntil: number | null) => void;
   onMemberInvited?: () => void;
   onBack?: () => void;
   onOpenSettings?: () => void;
   onStartCall?: (roomId: string, partnerUserId: string) => void;
   onExpandCall?: () => void;
+  onAcceptCall?: () => void;
+  onRejectCall?: () => void;
+  activeCall?: ActiveCallView | null;
   activeCallRoomId?: string | null;
   callBusy?: boolean;
+  allChats?: readonly ChatListItem[];
+  savedRoom?: ChatListItem | null;
 }
 
 export function ChatPage({
@@ -59,13 +69,19 @@ export function ChatPage({
   onApplyUpdate,
   onDismissUpdate,
   onToggleMute,
+  onSetRoomMute,
   onMemberInvited,
   onBack,
   onOpenSettings,
   onStartCall,
   onExpandCall,
+  onAcceptCall,
+  onRejectCall,
+  activeCall = null,
   activeCallRoomId = null,
   callBusy = false,
+  allChats = [],
+  savedRoom = null,
 }: ChatPageProps) {
   const { isKeyboardOpen } = useVisualViewport();
   const connectionStatus = useConnection(client);
@@ -85,6 +101,7 @@ export function ChatPage({
 
   const {
     messages,
+    pinnedEventIds,
     hasMoreHistory,
     isLoadingHistory,
     unreadCount,
@@ -95,6 +112,7 @@ export function ChatPage({
     editMessage,
     deleteMessage,
     toggleReaction,
+    togglePinMessage,
     sendImage,
     sendFile,
     sendVoice,
@@ -108,6 +126,7 @@ export function ChatPage({
 
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [replyTo, setReplyTo] = useState<TimelineMessage | null>(null);
+  const [replyQuoteText, setReplyQuoteText] = useState<string | null>(null);
   const [editingMessage, setEditingMessage] = useState<TimelineMessage | null>(
     null,
   );
@@ -117,6 +136,16 @@ export function ChatPage({
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [chatInfoOpen, setChatInfoOpen] = useState(false);
 
+  // Telegram features: multi-select, forwarding, pinned jump
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [forwardTargets, setForwardTargets] = useState<TimelineMessage[] | null>(
+    null,
+  );
+  const [pinnedIndex, setPinnedIndex] = useState(0);
+  const [jumpMessageId, setJumpMessageId] = useState<string | null>(null);
+
+  const selectionMode = selectedIds.size > 0;
+
   // In-chat search state
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -125,16 +154,34 @@ export function ChatPage({
   // Cleanly reset UI state on room switch
   useEffect(() => {
     setReplyTo(null);
+    setReplyQuoteText(null);
     setEditingMessage(null);
     setSearchOpen(false);
     setSearchQuery('');
     setSearchIndex(0);
     setDroppedFile(null);
     setLightboxImage(null);
+    setSelectedIds(new Set());
+    setForwardTargets(null);
+    setPinnedIndex(0);
+    setJumpMessageId(null);
     if (typeof window !== 'undefined' && window.innerWidth < 1200) {
       setChatInfoOpen(false);
     }
   }, [room.roomId]);
+
+  const pinnedMessages = useMemo(() => {
+    if (pinnedEventIds.length === 0) return [];
+    const byId = new Map(messages.map((m) => [m.id, m]));
+    return pinnedEventIds
+      .map((id) => byId.get(id))
+      .filter((m): m is TimelineMessage => Boolean(m && !m.isDeleted));
+  }, [pinnedEventIds, messages]);
+
+  const currentPinned =
+    pinnedMessages.length > 0
+      ? pinnedMessages[pinnedIndex % pinnedMessages.length]
+      : null;
 
   const searchMatches = useMemo(
     () => findMatchingMessageIds(messages, searchQuery),
@@ -199,8 +246,71 @@ export function ChatPage({
 
   const handleReplyMessage = useCallback((msg: TimelineMessage) => {
     setEditingMessage(null);
+    setReplyQuoteText(null);
     setReplyTo(msg);
   }, []);
+
+  const handleReplyWithQuote = useCallback(
+    (msg: TimelineMessage, quote: string) => {
+      setEditingMessage(null);
+      setReplyTo(msg);
+      setReplyQuoteText(quote);
+    },
+    [],
+  );
+
+  const handleStartSelect = useCallback((msg: TimelineMessage) => {
+    setSelectedIds(new Set([msg.id]));
+  }, []);
+
+  const handleToggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleForwardSingle = useCallback((msg: TimelineMessage) => {
+    setForwardTargets([msg]);
+  }, []);
+
+  const handleTogglePin = useCallback(
+    (eventId: string) => {
+      void togglePinMessage(eventId);
+    },
+    [togglePinMessage],
+  );
+
+  const handleBulkCopy = useCallback(() => {
+    const selected = messages.filter((m) => selectedIds.has(m.id));
+    const text = selected
+      .map((m) => (m.kind === 'voice' ? m.transcript?.text || '' : m.body))
+      .filter(Boolean)
+      .join('\n');
+    if (text && navigator.clipboard) {
+      void navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setSelectedIds(new Set());
+  }, [messages, selectedIds]);
+
+  const handleBulkDelete = useCallback(async () => {
+    const ownSelected = messages.filter(
+      (m) => selectedIds.has(m.id) && m.isOwn && !m.isDeleted,
+    );
+    setSelectedIds(new Set());
+    for (const m of ownSelected) {
+      await deleteMessage(m.id).catch(() => {});
+    }
+  }, [messages, selectedIds, deleteMessage]);
+
+  const handleBulkForward = useCallback(() => {
+    const selected = messages.filter((m) => selectedIds.has(m.id));
+    if (selected.length > 0) {
+      setForwardTargets(selected);
+    }
+  }, [messages, selectedIds]);
 
   const handleEditMessage = useCallback((msg: TimelineMessage) => {
     setReplyTo(null);
@@ -316,6 +426,59 @@ export function ChatPage({
           }}
         />
 
+        {activeCall &&
+          activeCall.roomId === room.roomId &&
+          activeCall.phase === 'incoming' &&
+          onAcceptCall &&
+          onRejectCall && (
+            <ChatCallBanner
+              call={activeCall}
+              onAccept={onAcceptCall}
+              onReject={onRejectCall}
+              onExpand={() => onExpandCall?.()}
+            />
+          )}
+
+        {currentPinned && (
+          <div
+            data-testid="pinned-message-bar"
+            className="shrink-0 px-3 py-1.5 bg-sidebar/95 border-b border-border-subtle flex items-center justify-between gap-2"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setJumpMessageId(null);
+                requestAnimationFrame(() => setJumpMessageId(currentPinned.id));
+                if (pinnedMessages.length > 1) {
+                  setPinnedIndex((i) => (i + 1) % pinnedMessages.length);
+                }
+              }}
+              className="min-w-0 flex-1 flex items-center gap-2 text-left border-l-[2.5px] border-accent-solid pl-2.5 cursor-pointer"
+            >
+              <div className="min-w-0">
+                <p className="text-[11.5px] leading-[15px] font-semibold text-accent-text">
+                  Закреплённое сообщение
+                  {pinnedMessages.length > 1
+                    ? ` (${(pinnedIndex % pinnedMessages.length) + 1}/${pinnedMessages.length})`
+                    : ''}
+                </p>
+                <p className="text-[12.5px] leading-[17px] text-text-secondary truncate">
+                  {currentPinned.body || 'Вложение'}
+                </p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => void togglePinMessage(currentPinned.id)}
+              aria-label="Открепить сообщение"
+              title="Открепить"
+              className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {updateAvailable && (
           <PwaUpdateBanner
             onUpdate={onApplyUpdate}
@@ -342,44 +505,107 @@ export function ChatPage({
           unreadCount={unreadCount}
           searchQuery={searchOpen ? searchQuery : ''}
           activeSearchMessageId={activeSearchMessageId}
+          jumpToMessageId={jumpMessageId}
+          pinnedEventIds={pinnedEventIds}
+          selectionMode={selectionMode}
+          selectedIds={selectedIds}
           transcribeStates={transcribeStates}
           transcribeErrors={transcribeErrors}
           onLoadOlder={loadOlder}
           onRetryMessage={handleRetryMessage}
           onOpenRecovery={handleOpenRecovery}
           onReply={handleReplyMessage}
+          onReplyWithQuote={handleReplyWithQuote}
           onEdit={handleEditMessage}
           onDelete={handleDeleteMessage}
           onToggleReaction={handleToggleReaction}
+          onForward={handleForwardSingle}
+          onTogglePin={handleTogglePin}
+          onStartSelect={handleStartSelect}
+          onToggleSelect={handleToggleSelect}
+          onCallBack={
+            !isSaved && !isGroup && partnerUserId && onStartCall
+              ? () => onStartCall(room.roomId, partnerUserId)
+              : undefined
+          }
           onOpenLightbox={setLightboxImage}
           onRequestTranscribe={handleRequestTranscribe}
           onDropFile={setDroppedFile}
           onBottomStateChange={handleBottomStateChange}
         />
 
-        {/* Input is blocked ONLY on IdentityWarning, NEVER on offline */}
-        <MessageInput
-          roomId={room.roomId}
-          disabled={needsIdentityApproval}
-          disabledReason="Подтвердите ключи выше"
-          isKeyboardOpen={isKeyboardOpen}
-          replyTo={replyTo}
-          editingMessage={editingMessage}
-          externalDroppedFile={droppedFile}
-          onConsumeDroppedFile={() => setDroppedFile(null)}
-          onCancelReplyOrEdit={() => {
-            setReplyTo(null);
-            setEditingMessage(null);
-          }}
-          onRequestEditLastOwn={handleRequestEditLastOwn}
-          onSend={sendMessage}
-          onEditSubmit={editMessage}
-          onSendImage={sendImage}
-          onSendFile={sendFile}
-          onSendVoice={sendVoice}
-          onTyping={notifyTyping}
-          onStopTyping={stopTyping}
-        />
+        {/* Multi-select action bar OR normal MessageInput */}
+        {selectionMode ? (
+          <div
+            data-testid="multi-select-bar"
+            className="shrink-0 bg-sidebar border-t border-border-subtle px-3 py-2.5 pb-safe flex items-center justify-between gap-2 animate-pop-in"
+          >
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                aria-label="Отменить выбор"
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
+              >
+                ✕
+              </button>
+              <span className="text-[14px] font-semibold text-text-primary">
+                Выбрано: {selectedIds.size}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleBulkCopy}
+                className="h-9 px-3 rounded-xl bg-surface-elevated hover:bg-canvas border border-border-default text-[13px] font-medium text-text-primary cursor-pointer"
+              >
+                Копировать
+              </button>
+              <button
+                type="button"
+                onClick={handleBulkForward}
+                className="h-9 px-3 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[13px] font-semibold cursor-pointer"
+              >
+                Переслать
+              </button>
+              {messages.some((m) => selectedIds.has(m.id) && m.isOwn) && (
+                <button
+                  type="button"
+                  onClick={() => void handleBulkDelete()}
+                  className="h-9 px-3 rounded-xl bg-danger-bg border border-danger-border text-danger-text hover:bg-danger-solid hover:text-white text-[13px] font-semibold cursor-pointer"
+                >
+                  Удалить
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <MessageInput
+            roomId={room.roomId}
+            disabled={needsIdentityApproval}
+            disabledReason="Подтвердите ключи выше"
+            isKeyboardOpen={isKeyboardOpen}
+            replyTo={replyTo}
+            replyQuoteText={replyQuoteText}
+            editingMessage={editingMessage}
+            groupMembers={isGroup ? groupMembers : []}
+            externalDroppedFile={droppedFile}
+            onConsumeDroppedFile={() => setDroppedFile(null)}
+            onCancelReplyOrEdit={() => {
+              setReplyTo(null);
+              setReplyQuoteText(null);
+              setEditingMessage(null);
+            }}
+            onRequestEditLastOwn={handleRequestEditLastOwn}
+            onSend={sendMessage}
+            onEditSubmit={editMessage}
+            onSendImage={sendImage}
+            onSendFile={sendFile}
+            onSendVoice={sendVoice}
+            onTyping={notifyTyping}
+            onStopTyping={stopTyping}
+          />
+        )}
       </div>
 
       {/* 3rd column (>=1200px) / overlay (<1200px): lazy-loaded ChatInfoDrawer */}
@@ -403,6 +629,7 @@ export function ChatPage({
             onClose={() => setChatInfoOpen(false)}
             onOpenSearch={() => setSearchOpen(true)}
             onToggleMute={() => onToggleMute?.()}
+            onSetRoomMute={onSetRoomMute}
             onOpenLightbox={setLightboxImage}
             onMemberInvited={onMemberInvited}
           />
@@ -423,6 +650,20 @@ export function ChatPage({
           />
         )}
       </Suspense>
+
+      <ForwardModal
+        open={Boolean(forwardTargets && forwardTargets.length > 0)}
+        client={client}
+        chats={allChats}
+        savedRoom={savedRoom}
+        messageCount={forwardTargets?.length ?? 0}
+        onSelectTarget={async (targetRoomId) => {
+          if (!forwardTargets) return;
+          await forwardMessagesToRoom(client, targetRoomId, forwardTargets);
+          setSelectedIds(new Set());
+        }}
+        onClose={() => setForwardTargets(null)}
+      />
     </div>
   );
 }

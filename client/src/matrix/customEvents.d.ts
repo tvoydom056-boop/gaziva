@@ -13,13 +13,31 @@ export interface GazivaTranscriptEventContent {
   language?: string;
 }
 
+export interface GazivaCallRingEventContent {
+  call_id: string;
+  lifetime: number;
+}
+
+export interface GazivaCallRingEndEventContent {
+  call_id: string;
+  reason: string;
+}
+
 declare module 'matrix-js-sdk/lib/@types/event' {
   interface TimelineEvents {
     'ru.gaziva.transcript': GazivaTranscriptEventContent;
+    'ru.gaziva.call.ring': GazivaCallRingEventContent;
+    'ru.gaziva.call.ring_end': GazivaCallRingEndEventContent;
   }
 
   interface AccountDataEvents {
     'ru.gaziva.saved_messages': GazivaSavedMessagesAccountData;
+  }
+
+  interface StateEvents {
+    'm.room.pinned_events': {
+      pinned: string[];
+    };
   }
 }
 
@@ -30,5 +48,6 @@ declare module 'matrix-js-sdk/lib/@types/media' {
       duration: number;
       waveform: number[];
     };
+    'ru.gaziva.silent'?: boolean;
   }
 }

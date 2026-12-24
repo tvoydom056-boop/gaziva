@@ -1,5 +1,9 @@
 import { createClient, MatrixError, type MatrixClient } from 'matrix-js-sdk';
 import { config } from '../config';
+import {
+  clearSwAuthSnapshot,
+  writeSwAuthSnapshot,
+} from '../lib/swBridge';
 import { revokeAllCachedMediaUrls } from './media';
 
 export interface StoredSession {
@@ -62,6 +66,12 @@ export function saveStoredSession(session: StoredSession): void {
     deviceId: session.deviceId,
   };
   window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+  void writeSwAuthSnapshot({
+    baseUrl: config.baseUrl,
+    accessToken: session.accessToken,
+    userId: session.userId,
+    deviceId: session.deviceId,
+  }).catch(() => {});
 }
 
 export function clearStoredSession(): void {
@@ -70,6 +80,7 @@ export function clearStoredSession(): void {
   } catch {
     // ignore storage failures
   }
+  void clearSwAuthSnapshot().catch(() => {});
 }
 
 export async function loginWithMatrixPassword(

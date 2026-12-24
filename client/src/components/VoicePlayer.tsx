@@ -5,6 +5,7 @@ import type {
   MediaAttachmentMeta,
   TranscriptData,
 } from '../lib/timelineAggregator';
+import { isVoiceHeard, markVoiceHeard } from '../lib/voiceHeard';
 import { WAVEFORM_BAR_COUNT } from '../lib/voiceRecorder';
 import { downloadAndDecryptBlobUrl } from '../matrix/media';
 
@@ -44,27 +45,35 @@ const PLAYBACK_RATES = [1, 1.5, 2] as const;
 
 interface VoicePlayerProps {
   client?: MatrixClient | null;
+  messageId?: string;
   media: MediaAttachmentMeta;
   isOwn: boolean;
   transcript?: TranscriptData | null;
   transcribeState?: TranscribeState;
   transcribeError?: string;
   initialPlaybackRate?: 1 | 1.5 | 2;
+  autoPlay?: boolean;
+  onPlaybackEnded?: () => void;
   onRequestTranscribe?: () => void;
 }
 
 export function VoicePlayer({
   client,
+  messageId,
   media,
   isOwn,
   transcript,
   transcribeState = 'idle',
   transcribeError,
   initialPlaybackRate = 1,
+  autoPlay = false,
+  onPlaybackEnded,
   onRequestTranscribe,
 }: VoicePlayerProps) {
   const [isPlaying, setIsPlaying] = useState(false);
-  const [hasPlayed, setHasPlayed] = useState(false);
+  const [hasPlayed, setHasPlayed] = useState(() =>
+    isOwn || (messageId ? isVoiceHeard(messageId) : false),
+  );
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [currentMs, setCurrentMs] = useState(0);
@@ -160,6 +169,7 @@ export function VoicePlayer({
       setIsPlaying(false);
       setCurrentMs(0);
       unregisterActivePlayer(pauseSelf);
+      onPlaybackEnded?.();
     };
     audio.onerror = () => {
       setIsPlaying(false);
@@ -169,21 +179,16 @@ export function VoicePlayer({
     audioRef.current = audio;
     setLoadingAudio(false);
     return audio;
-  }, [client, media.file, media.mimeType, playbackRate, pauseSelf]);
+  }, [client, media.file, media.mimeType, playbackRate, pauseSelf, onPlaybackEnded]);
 
-  const handleTogglePlay = async () => {
+  const startPlayback = useCallback(async () => {
     setAudioError(null);
-    if (isPlaying) {
-      pauseSelf();
-      unregisterActivePlayer(pauseSelf);
-      return;
-    }
-
     try {
       const audio = await ensureAudioElement();
       registerActivePlayer(pauseSelf);
       audio.playbackRate = playbackRate;
       await audio.play();
+      if (messageId) markVoiceHeard(messageId);
       setHasPlayed(true);
       setIsPlaying(true);
     } catch (err) {
@@ -193,6 +198,22 @@ export function VoicePlayer({
         err instanceof Error ? err.message : 'Ошибка воспроизведения',
       );
     }
+  }, [ensureAudioElement, messageId, pauseSelf, playbackRate]);
+
+  useEffect(() => {
+    if (autoPlay && !isPlaying) {
+      void startPlayback();
+    }
+  }, [autoPlay, isPlaying, startPlayback]);
+
+  const handleTogglePlay = async () => {
+    setAudioError(null);
+    if (isPlaying) {
+      pauseSelf();
+      unregisterActivePlayer(pauseSelf);
+      return;
+    }
+    await startPlayback();
   };
 
   const handleSeek = async (barIndex: number) => {

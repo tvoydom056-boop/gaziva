@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type TouchEvent as ReactTouchEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { MatrixClient } from 'matrix-js-sdk';
@@ -16,8 +17,10 @@ import {
   splitHighlightParts,
   type TimelineMessage,
 } from '../lib/timelineAggregator';
+import { vibrateOnce } from '../lib/vibration';
 import { downloadAndDecryptBlobUrl } from '../matrix/media';
 import { Avatar } from './Avatar';
+import { CallRecordBubble } from './call/CallRecordBubble';
 import { EncryptedImage } from './EncryptedImage';
 import type { LightboxImageData } from './Lightbox';
 import { VoicePlayer } from './VoicePlayer';
@@ -37,6 +40,17 @@ interface MessageBubbleProps {
   transcribeState?: TranscribeState;
   transcribeError?: string;
   initialVoiceRate?: 1 | 1.5 | 2;
+  autoPlayVoice?: boolean;
+  isPinned?: boolean;
+  selectionMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (messageId: string) => void;
+  onStartSelect?: (message: TimelineMessage) => void;
+  onForward?: (message: TimelineMessage) => void;
+  onTogglePin?: (eventId: string) => void;
+  onReplyWithQuote?: (message: TimelineMessage, quoteText: string) => void;
+  onVoiceEnded?: (messageId: string) => void;
+  onCallBack?: () => void;
   onRetry?: (message: TimelineMessage) => void;
   onOpenRecovery?: () => void;
   onReply?: (message: TimelineMessage) => void;
@@ -154,6 +168,26 @@ function HighlightedText({
   isOwn: boolean;
 }) {
   const parts = splitHighlightParts(text, query);
+  const renderWithMentions = (segment: string, keyPrefix: string) => {
+    if (!segment.includes('@')) return segment;
+    const tokens = segment.split(/(@[a-zA-Z0-9._-]+)/g);
+    return tokens.map((tok, i) =>
+      tok.startsWith('@') && tok.length > 1 ? (
+        <span
+          key={`${keyPrefix}-m-${i}`}
+          className={`font-semibold rounded px-0.5 ${
+            isOwn
+              ? 'bg-white/15 text-white'
+              : 'bg-accent-soft text-accent-text'
+          }`}
+        >
+          {tok}
+        </span>
+      ) : (
+        <span key={`${keyPrefix}-t-${i}`}>{tok}</span>
+      ),
+    );
+  };
   return (
     <>
       {parts.map((part, idx) =>
@@ -169,7 +203,7 @@ function HighlightedText({
             {part.text}
           </mark>
         ) : (
-          <span key={idx}>{part.text}</span>
+          <span key={idx}>{renderWithMentions(part.text, String(idx))}</span>
         ),
       )}
     </>
@@ -217,6 +251,17 @@ export const MessageBubble = memo(function MessageBubble({
   transcribeState,
   transcribeError,
   initialVoiceRate,
+  autoPlayVoice = false,
+  isPinned = false,
+  selectionMode = false,
+  isSelected = false,
+  onToggleSelect,
+  onStartSelect,
+  onForward,
+  onTogglePin,
+  onReplyWithQuote,
+  onVoiceEnded,
+  onCallBack,
   onRetry,
   onOpenRecovery,
   onReply,
@@ -228,10 +273,14 @@ export const MessageBubble = memo(function MessageBubble({
   onRequestTranscribe,
 }: MessageBubbleProps) {
   const [menuPos, setMenuPos] = useState<MenuCoords | null>(null);
+  const [selectedQuote, setSelectedQuote] = useState<string>('');
   const [showMoreReactions, setShowMoreReactions] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [swipeDx, setSwipeDx] = useState(0);
   const longPressTimerRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; swiping: boolean } | null>(null);
+  const lastTapAtRef = useRef<number>(0);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
 
   const timeLabel = formatMessageTime(message.timestamp);
@@ -269,6 +318,13 @@ export const MessageBubble = memo(function MessageBubble({
   }, [menuPos, closeMenu]);
 
   const openMenuAt = (clientX: number, clientY: number) => {
+    const sel =
+      typeof window !== 'undefined'
+        ? window.getSelection()?.toString().trim() ?? ''
+        : '';
+    setSelectedQuote(
+      sel.length > 0 && message.body.includes(sel) ? sel.slice(0, 280) : '',
+    );
     setShowMoreReactions(false);
     setMenuPos(clampMenuCoords(clientX, clientY));
   };
@@ -290,11 +346,40 @@ export const MessageBubble = memo(function MessageBubble({
     openMenuAt(e.clientX, e.clientY - 48);
   };
 
-  const handleTouchStart = () => {
-    if (message.isDeleted || message.isUndecryptable || !canAct) return;
+  const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (message.isDeleted || message.isUndecryptable || message.kind === 'call') return;
+    const t = e.touches[0];
+    if (t) {
+      touchStartRef.current = { x: t.clientX, y: t.clientY, swiping: false };
+    }
+    if (!canAct || selectionMode) return;
     longPressTimerRef.current = window.setTimeout(() => {
       openMenuNearBubble();
     }, 420);
+  };
+
+  const handleTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    const start = touchStartRef.current;
+    const t = e.touches[0];
+    if (!start || !t || !onReply || selectionMode) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (!start.swiping) {
+      if (dx < -14 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        start.swiping = true;
+      } else if (Math.abs(dy) > 12) {
+        touchStartRef.current = null;
+        setSwipeDx(0);
+        return;
+      }
+    }
+    if (start.swiping) {
+      setSwipeDx(Math.max(-64, Math.min(0, dx)));
+    }
   };
 
   const handleTouchEnd = () => {
@@ -302,6 +387,22 @@ export const MessageBubble = memo(function MessageBubble({
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (start?.swiping && swipeDx <= -44 && onReply) {
+      vibrateOnce([10]);
+      onReply(message);
+    } else if (!start?.swiping && !selectionMode && onToggleReaction) {
+      const now = Date.now();
+      if (now - lastTapAtRef.current < 280) {
+        lastTapAtRef.current = 0;
+        vibrateOnce([10]);
+        onToggleReaction(message.id, '❤️');
+      } else {
+        lastTapAtRef.current = now;
+      }
+    }
+    setSwipeDx(0);
   };
 
   const handleCopy = () => {
@@ -343,7 +444,13 @@ export const MessageBubble = memo(function MessageBubble({
     }
   };
 
-  const canAct = Boolean(onReply || onEdit || onDelete || onToggleReaction);
+  const canAct = Boolean(
+    onReply || onEdit || onDelete || onToggleReaction || onForward || onTogglePin,
+  );
+
+  if (message.kind === 'call' && message.call) {
+    return <CallRecordBubble message={message} onCallBack={onCallBack} />;
+  }
 
   if (message.isDeleted || message.kind === 'deleted') {
     return (
@@ -427,6 +534,15 @@ export const MessageBubble = memo(function MessageBubble({
 
   const metaInline = (
     <span className="inline-flex items-center gap-1 ml-2.5 mt-[3px] float-right select-none">
+      {message.isSilent && (
+        <span
+          className="text-[11px] leading-[14px] opacity-80"
+          title="Отправлено без звука"
+          aria-label="Без звука"
+        >
+          🔕
+        </span>
+      )}
       {message.edited && (
         <span
           className={`text-[11px] leading-[14px] ${
@@ -454,6 +570,15 @@ export const MessageBubble = memo(function MessageBubble({
 
   const metaBlock = (
     <div className="mt-1 flex items-center justify-end gap-1 select-none">
+      {message.isSilent && (
+        <span
+          className="text-[11px] leading-[14px] opacity-80"
+          title="Отправлено без звука"
+          aria-label="Без звука"
+        >
+          🔕
+        </span>
+      )}
       {message.edited && (
         <span
           className={`text-[11px] leading-[14px] ${
@@ -488,13 +613,36 @@ export const MessageBubble = memo(function MessageBubble({
       id={`msg-${message.id}`}
       className={`group flex flex-col ${alignClass} ${topSpacing} px-3 sm:px-5 transition-colors ${
         isHighlighted ? 'animate-highlight-flash' : ''
-      } ${isActiveSearchMatch ? 'bg-accent-soft/25' : ''}`}
+      } ${isActiveSearchMatch || isSelected ? 'bg-accent-soft/25' : ''} ${
+        selectionMode ? 'cursor-pointer select-none' : ''
+      }`}
+      onClick={
+        selectionMode && onToggleSelect
+          ? () => onToggleSelect(message.id)
+          : undefined
+      }
       onContextMenu={handleContextMenu}
       onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
-      onTouchMove={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
     >
-      <div className={`w-full flex items-end gap-1.5 ${rowJustify}`}>
+      <div
+        className={`w-full flex items-end gap-1.5 ${rowJustify} transition-transform duration-100`}
+        style={swipeDx !== 0 ? { transform: `translateX(${swipeDx}px)` } : undefined}
+      >
+        {selectionMode && (
+          <span
+            aria-hidden="true"
+            className={`shrink-0 mb-1.5 w-5 h-5 rounded-full border flex items-center justify-center text-[11px] ${
+              isSelected
+                ? 'bg-accent-solid border-accent-solid text-white'
+                : 'border-text-muted bg-transparent'
+            }`}
+          >
+            {isSelected ? '✓' : ''}
+          </span>
+        )}
         {isGroupChat && !message.isOwn && (
           isLastInSeries ? (
             <div className="shrink-0 mb-0.5" data-testid="group-series-avatar">
@@ -559,7 +707,11 @@ export const MessageBubble = memo(function MessageBubble({
         <div
           ref={bubbleRef}
           onDoubleClick={() => {
-            if (onReply && !message.isDeleted && !message.isUndecryptable) {
+            if (selectionMode || message.isDeleted || message.isUndecryptable) return;
+            if (onToggleReaction) {
+              vibrateOnce([10]);
+              onToggleReaction(message.id, '❤️');
+            } else if (onReply) {
               onReply(message);
             }
           }}
@@ -571,6 +723,17 @@ export const MessageBubble = memo(function MessageBubble({
           data-kind={message.kind}
           data-status={message.status ?? 'incoming'}
         >
+          {/* Forwarded badge */}
+          {message.isForwarded && (
+            <p
+              className={`mb-0.5 text-[11.5px] leading-[15px] italic truncate ${
+                isImageKind ? 'px-2 pt-1' : ''
+              } ${message.isOwn ? 'text-bubble-out-meta' : 'text-accent-text'}`}
+            >
+              ↪ Переслано{message.forwardedFrom ? ` от ${message.forwardedFrom}` : ''}
+            </p>
+          )}
+
           {/* Group sender name */}
           {isGroupChat && !message.isOwn && isFirstInSeries && message.senderName && (
             <p
@@ -640,12 +803,17 @@ export const MessageBubble = memo(function MessageBubble({
             <div>
               <VoicePlayer
                 client={client}
+                messageId={message.id}
                 media={message.media}
                 isOwn={message.isOwn}
                 transcript={message.transcript}
                 transcribeState={transcribeState}
                 transcribeError={transcribeError}
                 initialPlaybackRate={initialVoiceRate}
+                autoPlay={autoPlayVoice}
+                onPlaybackEnded={
+                  onVoiceEnded ? () => onVoiceEnded(message.id) : undefined
+                }
                 onRequestTranscribe={
                   onRequestTranscribe
                     ? () => onRequestTranscribe(message)
@@ -856,6 +1024,74 @@ export const MessageBubble = memo(function MessageBubble({
                       <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
                     </svg>
                     <span>Ответить</span>
+                  </button>
+                )}
+
+                {onReplyWithQuote && selectedQuote && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onReplyWithQuote(message, selectedQuote);
+                      closeMenu();
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    <span className="w-4 text-center text-text-secondary shrink-0" aria-hidden="true">
+                      ❝
+                    </span>
+                    <span>Ответить с цитатой</span>
+                  </button>
+                )}
+
+                {onForward && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onForward(message);
+                      closeMenu();
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    <span className="w-4 text-center text-text-secondary shrink-0" aria-hidden="true">
+                      ↪
+                    </span>
+                    <span>Переслать</span>
+                  </button>
+                )}
+
+                {onTogglePin && !message.id.startsWith('~') && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onTogglePin(message.id);
+                      closeMenu();
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    <span className="w-4 text-center text-text-secondary shrink-0" aria-hidden="true">
+                      📌
+                    </span>
+                    <span>{isPinned ? 'Открепить' : 'Закрепить'}</span>
+                  </button>
+                )}
+
+                {onStartSelect && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onStartSelect(message);
+                      closeMenu();
+                    }}
+                    className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    <span className="w-4 text-center text-text-secondary shrink-0" aria-hidden="true">
+                      ☑
+                    </span>
+                    <span>Выбрать</span>
                   </button>
                 )}
 

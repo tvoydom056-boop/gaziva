@@ -16,6 +16,8 @@ import {
   type VoiceRecordingResult,
 } from '../lib/voiceRecorder';
 import { MAX_UPLOAD_BYTES } from '../matrix/media';
+import type { SendMessageOptions } from '../hooks/useTimeline';
+import type { GroupMemberEntry } from './ChatHeader';
 import { EmojiPicker } from './EmojiPicker';
 
 interface PendingAttachment {
@@ -30,27 +32,36 @@ interface MessageInputProps {
   disabledReason?: string;
   isKeyboardOpen?: boolean;
   replyTo?: TimelineMessage | null;
+  replyQuoteText?: string | null;
   editingMessage?: TimelineMessage | null;
+  groupMembers?: readonly GroupMemberEntry[];
   externalDroppedFile?: File | null;
   initialEmojiOpen?: boolean;
   onConsumeDroppedFile?: () => void;
   onCancelReplyOrEdit?: () => void;
   onRequestEditLastOwn?: () => void;
-  onSend: (text: string, replyToEventId?: string) => Promise<void> | void;
+  onSend: (
+    text: string,
+    replyToEventId?: string,
+    options?: SendMessageOptions,
+  ) => Promise<void> | void;
   onEditSubmit?: (eventId: string, newText: string) => Promise<void> | void;
   onSendImage?: (
     file: File,
     caption?: string,
     replyToEventId?: string,
+    options?: SendMessageOptions,
   ) => Promise<void> | void;
   onSendFile?: (
     file: File,
     caption?: string,
     replyToEventId?: string,
+    options?: SendMessageOptions,
   ) => Promise<void> | void;
   onSendVoice?: (
     recording: VoiceRecordingResult,
     replyToEventId?: string,
+    options?: SendMessageOptions,
   ) => Promise<void> | void;
   onTyping: () => void;
   onStopTyping: () => void;
@@ -76,7 +87,9 @@ export function MessageInput({
   disabledReason,
   isKeyboardOpen = false,
   replyTo = null,
+  replyQuoteText = null,
   editingMessage = null,
+  groupMembers = [],
   externalDroppedFile = null,
   initialEmojiOpen = false,
   onConsumeDroppedFile,
@@ -95,6 +108,9 @@ export function MessageInput({
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(initialEmojiOpen);
+  const [silentMenuOpen, setSilentMenuOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const sendLongPressRef = useRef<number | null>(null);
 
   // Voice recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -198,11 +214,52 @@ export function MessageInput({
     if (!editingMessage) {
       saveDraft(roomId, next);
     }
+    if (groupMembers.length > 0) {
+      const cursor = e.target.selectionStart ?? next.length;
+      const beforeCursor = next.slice(0, cursor);
+      const match = /(?:^|\s)@([a-zA-Z0-9._-]*)$/.exec(beforeCursor);
+      setMentionQuery(match ? (match[1] ?? '') : null);
+    } else {
+      setMentionQuery(null);
+    }
     if (next.trim().length > 0) {
       onTyping();
     } else {
       onStopTyping();
     }
+  };
+
+  const mentionCandidates =
+    mentionQuery !== null && groupMembers.length > 0
+      ? groupMembers
+          .filter((m) => {
+            const lp = m.userId.replace(/^@/, '').split(':')[0] ?? '';
+            const q = mentionQuery.toLowerCase();
+            return (
+              lp.toLowerCase().includes(q) ||
+              m.displayName.toLowerCase().includes(q)
+            );
+          })
+          .slice(0, 6)
+      : [];
+
+  const handlePickMention = (member: GroupMemberEntry) => {
+    const lp = member.userId.replace(/^@/, '').split(':')[0] ?? '';
+    if (!lp) return;
+    const el = textareaRef.current;
+    const cursor = el?.selectionStart ?? text.length;
+    const before = text.slice(0, cursor);
+    const after = text.slice(cursor);
+    const replaced = before.replace(/@[a-zA-Z0-9._-]*$/, `@${lp} `);
+    const next = replaced + after;
+    setText(next);
+    setMentionQuery(null);
+    if (!editingMessage) saveDraft(roomId, next);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(replaced.length, replaced.length);
+    });
   };
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -252,8 +309,10 @@ export function MessageInput({
     [text, editingMessage, roomId, onTyping],
   );
 
-  const handleSubmit = useCallback(async () => {
+  const handleSubmit = useCallback(async (silent = false) => {
     if (disabled || sending) return;
+    setSilentMenuOpen(false);
+    setMentionQuery(null);
     const trimmed = text.trim();
 
     if (editingMessage) {
@@ -287,9 +346,9 @@ export function MessageInput({
 
       try {
         if (pending.isImage && onSendImage) {
-          await onSendImage(pending.file, trimmed || undefined, replyId);
+          await onSendImage(pending.file, trimmed || undefined, replyId, { silent });
         } else if (onSendFile) {
-          await onSendFile(pending.file, trimmed || undefined, replyId);
+          await onSendFile(pending.file, trimmed || undefined, replyId, { silent });
         }
       } catch (err) {
         setInputError(
@@ -310,10 +369,11 @@ export function MessageInput({
     clearDraft(roomId);
     onStopTyping();
     const replyId = replyTo?.id;
+    const quote = replyQuoteText ?? undefined;
     onCancelReplyOrEdit?.();
 
     try {
-      await onSend(trimmed, replyId);
+      await onSend(trimmed, replyId, { silent, quoteText: quote });
     } catch {
       // Local echo shows failed state
     } finally {
@@ -327,6 +387,7 @@ export function MessageInput({
     attachment,
     roomId,
     replyTo,
+    replyQuoteText,
     onEditSubmit,
     onCancelReplyOrEdit,
     clearAttachment,
@@ -428,6 +489,33 @@ export function MessageInput({
         isKeyboardOpen ? 'pb-safe-keyboard' : 'pb-safe'
       }`}
     >
+      {/* @mentions autocomplete popover */}
+      {mentionCandidates.length > 0 && (
+        <div
+          data-testid="mentions-popover"
+          className="mb-2 p-1.5 rounded-xl bg-surface-elevated border border-border-default shadow-lg flex flex-col gap-0.5 max-h-44 overflow-y-auto animate-pop-in"
+        >
+          {mentionCandidates.map((m) => {
+            const lp = m.userId.replace(/^@/, '').split(':')[0] ?? '';
+            return (
+              <button
+                key={m.userId}
+                type="button"
+                onClick={() => handlePickMention(m)}
+                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-surface flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="text-[13.5px] font-medium text-text-primary truncate">
+                  {m.displayName}
+                </span>
+                <span className="text-[12px] text-accent-text font-mono">
+                  @{lp}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Reply / Edit bar */}
       {(replyTo || editingMessage) && (
         <div className="mb-2 px-3 py-2 rounded-xl bg-surface border border-border-subtle flex items-center justify-between gap-2 animate-pop-in">
@@ -435,10 +523,14 @@ export function MessageInput({
             <p className="text-[12px] leading-[16px] font-semibold text-accent-text truncate">
               {editingMessage
                 ? 'Редактирование сообщения'
-                : `Ответ ${replyTo?.senderName || 'собеседнику'}`}
+                : replyQuoteText
+                  ? `Цитата от ${replyTo?.senderName || 'собеседника'}`
+                  : `Ответ ${replyTo?.senderName || 'собеседнику'}`}
             </p>
             <p className="text-[12px] leading-[16px] text-text-secondary truncate">
-              {editingMessage ? editingMessage.body : replyTo?.body}
+              {editingMessage
+                ? editingMessage.body
+                : replyQuoteText || replyTo?.body}
             </p>
           </div>
           <button
@@ -717,16 +809,54 @@ export function MessageInput({
               </svg>
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={disabled || sending || !hasSendablePayload}
-              onClick={() => void handleSubmit()}
-              aria-label={
-                editingMessage ? 'Сохранить изменения' : 'Отправить сообщение'
-              }
-              data-testid="send-button"
-              className="shrink-0 min-w-11 min-h-11 rounded-full bg-accent-solid hover:bg-accent-hover active:bg-accent-active text-white disabled:opacity-45 transition-colors flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
-            >
+            <div className="relative shrink-0">
+              {silentMenuOpen && !editingMessage && (
+                <div
+                  data-testid="silent-send-popover"
+                  className="absolute right-0 bottom-13 z-30 whitespace-nowrap rounded-xl bg-surface-elevated border border-border-strong shadow-xl p-1 animate-pop-in"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void handleSubmit(true)}
+                    className="h-9 px-3 rounded-lg flex items-center gap-2 text-[13px] font-medium text-text-primary hover:bg-surface cursor-pointer"
+                  >
+                    <span aria-hidden="true">🔕</span>
+                    <span>Отправить без звука</span>
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                disabled={disabled || sending || !hasSendablePayload}
+                onClick={() => void handleSubmit(false)}
+                onContextMenu={(e) => {
+                  if (editingMessage || !hasSendablePayload) return;
+                  e.preventDefault();
+                  setSilentMenuOpen((v) => !v);
+                }}
+                onTouchStart={() => {
+                  if (editingMessage || !hasSendablePayload) return;
+                  sendLongPressRef.current = window.setTimeout(() => {
+                    setSilentMenuOpen(true);
+                  }, 400);
+                }}
+                onTouchEnd={() => {
+                  if (sendLongPressRef.current !== null) {
+                    window.clearTimeout(sendLongPressRef.current);
+                    sendLongPressRef.current = null;
+                  }
+                }}
+                aria-label={
+                  editingMessage ? 'Сохранить изменения' : 'Отправить сообщение'
+                }
+                title={
+                  editingMessage
+                    ? 'Сохранить'
+                    : 'Отправить (ПКМ или удержание — без звука)'
+                }
+                data-testid="send-button"
+                className="shrink-0 min-w-11 min-h-11 rounded-full bg-accent-solid hover:bg-accent-hover active:bg-accent-active text-white disabled:opacity-45 transition-colors flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+              >
               {editingMessage ? (
                 <svg
                   className="w-5 h-5"
@@ -755,7 +885,8 @@ export function MessageInput({
                   <polyline points="5 12 12 5 19 12" />
                 </svg>
               )}
-            </button>
+              </button>
+            </div>
           )}
         </div>
       )}

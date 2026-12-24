@@ -4,8 +4,11 @@ import {
   CallFeedEvent,
   createNewMatrixCall,
   EventType,
+  RoomEvent,
   type MatrixCall,
   type MatrixClient,
+  type MatrixEvent,
+  type Room,
 } from 'matrix-js-sdk';
 import {
   CallErrorCode,
@@ -16,10 +19,8 @@ import {
 import { CallEventHandlerEvent } from 'matrix-js-sdk/lib/webrtc/callEventHandler';
 import type { CallFeed } from 'matrix-js-sdk/lib/webrtc/callFeed';
 import {
-  playTone,
   startLevelMeter,
   type LevelMeterHandle,
-  type ToneHandle,
 } from '../lib/audioDevices';
 import { getCallPrefs, type CallPrefs } from '../lib/callPrefs';
 import {
@@ -30,15 +31,39 @@ import {
   type CallEndInfo,
   type CallPhase,
 } from '../lib/callUtils';
+import {
+  getNotificationPrefs,
+  resolveCallRingtoneId,
+  shouldRingForCall,
+} from '../lib/notificationPrefs';
 import { isScreenShareSupported, tuneScreenTrack } from '../lib/screenShare';
+import {
+  playSoundOnce,
+  startRingtoneLoop,
+  type SoundHandle,
+} from '../lib/soundEngine';
+import {
+  startVibrationLoop,
+  type VibrationHandle,
+} from '../lib/vibration';
+import {
+  sendCallRingEndSignal,
+  sendCallRingSignal,
+} from '../matrix/callSignaling';
+import { CALL_RING_END_EVENT_TYPE } from '../matrix/pushRules';
 import { useCallPrefs } from './useCallPrefs';
+import { useNotificationPrefs } from './useNotificationPrefs';
 
 /** Сколько держим финальный статус перед закрытием экрана. */
 export const CALL_END_HOLD_MS = 1500;
 /** Ошибки (нет микрофона, сбой соединения) держим дольше, чтобы их успели прочитать. */
 export const CALL_ERROR_HOLD_MS = 3000;
 
-const CALL_NOTIFICATION_TAG = 'gaziva-call';
+const LEGACY_CALL_NOTIFICATION_TAG = 'gaziva-call';
+
+interface WakeLockSentinelLike {
+  release: () => Promise<void>;
+}
 
 export interface ActiveCallView {
   callId: string;
@@ -73,6 +98,7 @@ export interface UseCallResult {
   hangup: () => void;
   toggleMic: () => Promise<void>;
   toggleScreenshare: () => Promise<void>;
+  requestAutoAnswer?: (callId: string) => void;
 }
 
 interface PartnerInfo {
@@ -137,30 +163,56 @@ async function applyMediaSettings(
   }
 }
 
-function showIncomingCallNotification(): void {
+function showIncomingCallNotification(roomId: string, callId: string): void {
   if (typeof document === 'undefined' || !document.hidden) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  const tag = `call:${callId}`;
+  const url = `/?room=${encodeURIComponent(roomId)}&call=${encodeURIComponent(callId)}`;
   // Без имени собеседника: уведомление видно на экране блокировки
   void navigator.serviceWorker.ready
-    .then((reg) =>
-      reg.showNotification('Gaziva', {
+    .then((reg) => {
+      const opts: NotificationOptions & {
+        renotify?: boolean;
+        actions?: Array<{ action: string; title: string }>;
+      } = {
         body: 'Входящий звонок',
-        tag: CALL_NOTIFICATION_TAG,
+        tag,
+        renotify: true,
+        requireInteraction: true,
         icon: '/icons/icon-192.png',
         badge: '/icons/badge.png',
-        data: { url: '/' },
-      }),
-    )
+        data: { url, roomId, callId },
+        actions: [
+          { action: 'answer', title: 'Ответить' },
+          { action: 'reject', title: 'Отклонить' },
+        ],
+      };
+      return reg.showNotification('Gaziva', opts);
+    })
     .catch(() => {});
 }
 
-function closeIncomingCallNotification(): void {
+function closeIncomingCallNotification(callId?: string | null): void {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   void navigator.serviceWorker
     .getRegistration()
-    .then((reg) => reg?.getNotifications({ tag: CALL_NOTIFICATION_TAG }))
-    .then((list) => list?.forEach((n) => n.close()))
+    .then(async (reg) => {
+      if (!reg) return;
+      const tags = callId
+        ? [`call:${callId}`, LEGACY_CALL_NOTIFICATION_TAG]
+        : [LEGACY_CALL_NOTIFICATION_TAG];
+      for (const tag of tags) {
+        const list = await reg.getNotifications({ tag }).catch(() => []);
+        list.forEach((n) => n.close());
+      }
+      if (!callId) {
+        const all = await reg.getNotifications().catch(() => []);
+        all.forEach((n) => {
+          if (n.tag.startsWith('call:')) n.close();
+        });
+      }
+    })
     .catch(() => {});
 }
 
@@ -171,6 +223,7 @@ function closeIncomingCallNotification(): void {
  */
 export function useCall(client: MatrixClient | null): UseCallResult {
   const prefs = useCallPrefs();
+  const notifPrefs = useNotificationPrefs();
   const [activeCall, setActiveCall] = useState<ActiveCallView | null>(null);
 
   const callRef = useRef<MatrixCall | null>(null);
@@ -185,6 +238,8 @@ export function useCall(client: MatrixClient | null): UseCallResult {
   const remoteMeterRef = useRef<MeterSlot | null>(null);
   const screenshareBusyRef = useRef(false);
   const screenTrackCleanupRef = useRef<(() => void) | null>(null);
+  const pendingAutoAnswerRef = useRef<{ callId: string; expiresAt: number } | null>(null);
+  const answerRef = useRef<(() => Promise<void>) | null>(null);
   const attachRef = useRef<
     ((call: MatrixCall, direction: CallDirectionKind, partnerId: string | null) => void) | null
   >(null);
@@ -425,10 +480,38 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         screenshareBusyRef.current = false;
         pendingMuteRef.current = null;
         if (callRef.current === call) callRef.current = null;
-        closeIncomingCallNotification();
+        closeIncomingCallNotification(callId);
 
-        // Неотвеченный входящий (отклонили / звонящий передумал) закрываем сразу,
-        // без подмены карточки полноэкранным «Звонок завершён»
+        // Notify closed-app SW that ringing has ended
+        if (direction === 'outgoing' && !wasConnectedRef.current) {
+          const endReason =
+            reason === CallErrorCode.InviteTimeout
+              ? 'missed'
+              : reason === CallErrorCode.UserBusy
+                ? 'busy'
+                : 'cancelled';
+          void sendCallRingEndSignal(client, call.roomId, callId, endReason);
+        }
+
+        // Play service call tones (busy / end)
+        const np = getNotificationPrefs();
+        const cp = getCallPrefs();
+        if (np.calls.callSounds) {
+          if (reason === CallErrorCode.UserBusy) {
+            playSoundOnce('call_busy', {
+              volume: np.volume,
+              deviceId: cp.speakerDeviceId,
+            });
+          } else if (wasConnectedRef.current || direction === 'outgoing') {
+            playSoundOnce('call_end', {
+              volume: np.volume * 0.8,
+              deviceId: cp.speakerDeviceId,
+            });
+          }
+        }
+
+        // Неотвеченный входящий (отклонили / звонящий передумал / принят на другом устройстве)
+        // закрываем сразу, без подмены карточки полноэкранным «Звонок завершён»
         if (direction === 'incoming' && !answeredRef.current) {
           setActiveCall((prev) => (prev && prev.callId === callId ? null : prev));
           return;
@@ -463,6 +546,13 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         }
         if (phase === 'connected' && !wasConnectedRef.current) {
           wasConnectedRef.current = true;
+          const np = getNotificationPrefs();
+          if (np.calls.callSounds) {
+            playSoundOnce('call_connect', {
+              volume: np.volume * 0.8,
+              deviceId: getCallPrefs().speakerDeviceId,
+            });
+          }
           patch(callId, { phase, connectedAt: Date.now() });
           return;
         }
@@ -523,7 +613,22 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         return;
       }
       attachCall(call, 'incoming', null);
-      showIncomingCallNotification();
+
+      // Check pending auto-answer from push notification "Ответить"
+      const pending = pendingAutoAnswerRef.current;
+      if (
+        pending &&
+        Date.now() <= pending.expiresAt &&
+        (pending.callId === call.callId || pending.callId === '*')
+      ) {
+        pendingAutoAnswerRef.current = null;
+        void answerRef.current?.();
+        return;
+      }
+
+      if (shouldRingForCall(getNotificationPrefs(), call.roomId)) {
+        showIncomingCallNotification(call.roomId, call.callId);
+      }
     };
     client.on(CallEventHandlerEvent.Incoming, onIncoming);
     return () => {
@@ -531,23 +636,124 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     };
   }, [client, attachCall]);
 
+  // Listen for unencrypted `ru.gaziva.call.ring_end` (e.g. partner clicked "Отклонить" in closed-app SW)
+  useEffect(() => {
+    if (!client) return;
+    const myUserId = client.getUserId?.() ?? '';
+    const onTimeline = (
+      event: MatrixEvent,
+      _room: Room | undefined,
+      toStartOfTimeline?: boolean,
+    ) => {
+      if (toStartOfTimeline) return;
+      if (event.getType() !== CALL_RING_END_EVENT_TYPE) return;
+      const content = (event.getContent() ?? {}) as {
+        call_id?: string;
+        reason?: string;
+      };
+      const current = callRef.current;
+      if (!current || current.callHasEnded() || !content.call_id) return;
+      if (current.callId !== content.call_id) return;
+
+      const sender = event.getSender() ?? '';
+      // Partner declined from SW while we are calling
+      if (
+        sender !== myUserId &&
+        content.reason === 'declined' &&
+        !wasConnectedRef.current
+      ) {
+        try {
+          current.hangup(CallErrorCode.UserHangup, false);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      // Answered or cancelled on another device while incoming
+      if (
+        !answeredRef.current &&
+        (content.reason === 'answered' || content.reason === 'cancelled')
+      ) {
+        closeIncomingCallNotification(current.callId);
+      }
+    };
+    client.on(RoomEvent.Timeline, onTimeline);
+    return () => {
+      client.off(RoomEvent.Timeline, onTimeline);
+    };
+  }, [client]);
+
   // Настройки микрофона применяются сразу, в том числе посреди разговора
   useEffect(() => {
     if (!client) return;
     void applyMediaSettings(client, prefs, appliedSettingsRef);
   }, [client, prefs]);
 
-  // Рингтон входящего и гудки исходящего
+  // Рингтон входящего (с выбором мелодии, громкостью, нарастанием и вибрацией) + гудки исходящего
   const phase = activeCall?.phase ?? null;
+  const activeRoomId = activeCall?.roomId ?? null;
   useEffect(() => {
-    let tone: ToneHandle | null = null;
-    if (phase === 'incoming') {
-      tone = playTone('incoming', prefs.ringtoneDeviceId);
+    let soundHandle: SoundHandle | null = null;
+    let vibHandle: VibrationHandle | null = null;
+
+    if (phase === 'incoming' && activeRoomId) {
+      if (shouldRingForCall(notifPrefs, activeRoomId)) {
+        const ringtoneId = resolveCallRingtoneId(notifPrefs, activeRoomId);
+        const deviceId = notifPrefs.calls.ringtoneDeviceId || prefs.ringtoneDeviceId;
+        soundHandle = startRingtoneLoop(ringtoneId, {
+          volume: notifPrefs.calls.ringVolume,
+          deviceId,
+          crescendoSec: notifPrefs.calls.ringCrescendo ? 10 : 0,
+        });
+        vibHandle = startVibrationLoop(notifPrefs.calls.vibrationPatternId);
+      }
     } else if (phase === 'calling') {
-      tone = playTone('outgoing', prefs.speakerDeviceId);
+      soundHandle = startRingtoneLoop('outgoing', {
+        volume: 0.65,
+        deviceId: prefs.speakerDeviceId,
+      });
     }
-    return () => tone?.stop();
-  }, [phase, prefs.ringtoneDeviceId, prefs.speakerDeviceId]);
+
+    return () => {
+      soundHandle?.stop();
+      vibHandle?.stop();
+    };
+  }, [
+    phase,
+    activeRoomId,
+    notifPrefs,
+    prefs.ringtoneDeviceId,
+    prefs.speakerDeviceId,
+  ]);
+
+  // Screen Wake Lock during active call
+  useEffect(() => {
+    if (phase !== 'connected') return;
+    let sentinel: WakeLockSentinelLike | null = null;
+    let released = false;
+    const wakeLock =
+      typeof navigator !== 'undefined'
+        ? (navigator as unknown as {
+            wakeLock?: { request?: (type: 'screen') => Promise<WakeLockSentinelLike> };
+          }).wakeLock
+        : undefined;
+    if (wakeLock?.request) {
+      void wakeLock
+        .request('screen')
+        .then((s) => {
+          if (released) {
+            void s.release().catch(() => {});
+          } else {
+            sentinel = s;
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      released = true;
+      void sentinel?.release().catch(() => {});
+    };
+  }, [phase]);
 
   // Закрытие вкладки, выход из аккаунта или смена сессии — вешаем трубку и чистим экран
   useEffect(() => {
@@ -624,6 +830,10 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         startingRef.current = false;
         try {
           await call.placeVoiceCall();
+          // Send unencrypted call ring signal so closed-app push wakes partner
+          if (!call.callHasEnded()) {
+            void sendCallRingSignal(client, roomId, call.callId, 60_000);
+          }
         } catch {
           // Завершение придёт через State='ended' / Hangup
         }
@@ -638,7 +848,8 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     const call = callRef.current;
     if (!client || !call || call.callHasEnded() || answeredRef.current) return;
     answeredRef.current = true;
-    closeIncomingCallNotification();
+    closeIncomingCallNotification(call.callId);
+    void sendCallRingEndSignal(client, call.roomId, call.callId, 'answered');
     const currentPrefs = getCallPrefs();
     pendingMuteRef.current = currentPrefs.joinMuted ? true : null;
     patch(call.callId, { phase: 'connecting', micMuted: currentPrefs.joinMuted });
@@ -662,11 +873,36 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     }
   }, [client, patch]);
 
+  useEffect(() => {
+    answerRef.current = answer;
+  }, [answer]);
+
+  const requestAutoAnswer = useCallback((callId: string) => {
+    const current = callRef.current;
+    if (
+      current &&
+      !current.callHasEnded() &&
+      !answeredRef.current &&
+      (current.callId === callId || callId === '*')
+    ) {
+      void answerRef.current?.();
+      return;
+    }
+    pendingAutoAnswerRef.current = {
+      callId,
+      expiresAt: Date.now() + 25_000,
+    };
+  }, []);
+
   const reject = useCallback(() => {
     const call = callRef.current;
     if (!call) {
       setActiveCall(null);
       return;
+    }
+    closeIncomingCallNotification(call.callId);
+    if (client) {
+      void sendCallRingEndSignal(client, call.roomId, call.callId, 'declined');
     }
     try {
       call.reject();
@@ -678,7 +914,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         // ignore
       }
     }
-  }, []);
+  }, [client]);
 
   const hangup = useCallback(() => {
     const call = callRef.current;
@@ -695,6 +931,26 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       setActiveCall(null);
     }
   }, [clearCloseTimer]);
+
+  // Media Session hangup control on desktop when call is connected
+  useEffect(() => {
+    if (phase !== 'connected') return;
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.setActionHandler('hangup' as MediaSessionAction, () => {
+        hangup();
+      });
+    } catch {
+      // 'hangup' action not supported in this browser
+    }
+    return () => {
+      try {
+        navigator.mediaSession.setActionHandler('hangup' as MediaSessionAction, null);
+      } catch {
+        // ignore
+      }
+    };
+  }, [phase, hangup]);
 
   const toggleMic = useCallback(async () => {
     const call = callRef.current;
@@ -760,5 +1016,14 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     }
   }, [bindScreenTrackEnded, clearScreenTrackListener, patch]);
 
-  return { activeCall, startCall, answer, reject, hangup, toggleMic, toggleScreenshare };
+  return {
+    activeCall,
+    startCall,
+    answer,
+    reject,
+    hangup,
+    toggleMic,
+    toggleScreenshare,
+    requestAutoAnswer,
+  };
 }

@@ -9,6 +9,10 @@ import {
   type Room,
 } from 'matrix-js-sdk';
 import {
+  getNotificationPrefs,
+  isRoomMutedNow,
+} from '../lib/notificationPrefs';
+import {
   createDirectRoom,
   createGroupRoom,
   ensureSavedMessagesRoom,
@@ -52,10 +56,13 @@ export function useRooms(client: MatrixClient | null): UseRoomsResult {
       setChats(snapshot.chats);
       setInvites(snapshot.invites);
 
-      const unreadTotal = snapshot.chats.reduce(
-        (acc, chat) => acc + chat.unreadCount,
-        0,
-      );
+      const notifPrefs = getNotificationPrefs();
+      const unreadTotal = snapshot.chats.reduce((acc, chat) => {
+        if (!notifPrefs.badgeIncludeMuted && isRoomMutedNow(notifPrefs, chat.roomId)) {
+          return acc;
+        }
+        return acc + chat.unreadCount;
+      }, 0);
       document.title = unreadTotal > 0 ? `(${unreadTotal}) Gaziva` : 'Gaziva';
       if (unreadTotal > 0 && typeof navigator.setAppBadge === 'function') {
         void navigator.setAppBadge(unreadTotal).catch(() => {});

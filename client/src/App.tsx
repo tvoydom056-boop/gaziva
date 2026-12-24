@@ -18,11 +18,14 @@ import { AppShell } from './components/AppShell';
 import { CallLayer } from './components/call/CallLayer';
 import { CallMiniBar } from './components/call/CallMiniBar';
 import { ChatList } from './components/ChatList';
+import { InAppNotificationToast } from './components/InAppNotificationToast';
 import { LogoMark } from './components/LogoMark';
 import { NavigationDrawer } from './components/NavigationDrawer';
 import { SidebarResizeHandle } from './components/SidebarResizeHandle';
 import { config } from './config';
 import { useCall } from './hooks/useCall';
+import { useMessageNotifier } from './hooks/useMessageNotifier';
+import { useNotificationPrefs } from './hooks/useNotificationPrefs';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { useRooms } from './hooks/useRooms';
@@ -36,6 +39,13 @@ import {
   type ChatPrefs,
 } from './lib/chatPrefs';
 import { parseChatParam, parseInviteParam } from './lib/inviteLinks';
+import {
+  isRoomMutedNow,
+  MUTE_FOREVER,
+  setRoomMuteLocal,
+  updateNotificationPrefs,
+} from './lib/notificationPrefs';
+import { writeSwAuthSnapshot } from './lib/swBridge';
 import { startMatrixClient } from './matrix/client';
 import {
   clearCryptoMemoryCache,
@@ -47,6 +57,11 @@ import {
 } from './matrix/crypto';
 import { revokeAllCachedMediaUrls } from './matrix/media';
 import { disablePush } from './matrix/push';
+import {
+  ensureCallPushRules,
+  setServerRoomMute,
+  syncAndCleanupMutePushRules,
+} from './matrix/pushRules';
 import { getServerNameForClient } from './matrix/rooms';
 import {
   loadStoredSession,
@@ -192,9 +207,28 @@ export function App() {
       : null,
   );
   const pendingDisplayNameRef = useRef<string | null>(null);
+  const pendingUrlRoomRef = useRef<string | null>(
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('room')
+      : null,
+  );
+  const pendingUrlCallRef = useRef<{ callId: string; autoAnswer: boolean } | null>(
+    (() => {
+      if (typeof window === 'undefined') return null;
+      const sp = new URLSearchParams(window.location.search);
+      const callId = sp.get('call');
+      if (!callId) return null;
+      return { callId, autoAnswer: sp.get('answer') === '1' };
+    })(),
+  );
 
+  const notifPrefs = useNotificationPrefs();
   const roomsState = useRooms(screen === 'workspace' ? client : null);
   const calls = useCall(screen === 'workspace' ? client : null);
+  const notifier = useMessageNotifier(screen === 'workspace' ? client : null, {
+    activeRoomId: settingsOpen ? null : activeRoomId,
+    savedRoomId: roomsState.savedRoomId,
+  });
   const sidebar = useSidebarResize();
   const activeCallId = calls.activeCall?.callId ?? null;
 
@@ -269,6 +303,13 @@ export function App() {
       setBootMessage('Инициализация шифрования…');
 
       try {
+        void writeSwAuthSnapshot({
+          baseUrl: config.baseUrl,
+          accessToken: session.accessToken,
+          userId: session.userId,
+          deviceId: session.deviceId,
+        }).catch(() => {});
+
         const startedClient = await startMatrixClient(session);
         clientRef.current = startedClient;
         setClient(startedClient);
@@ -377,6 +418,93 @@ export function App() {
     };
   }, [lockAttempt, bootSession]);
 
+  // Ensure server-side push rules (calls + timed mute sync/cleanup)
+  useEffect(() => {
+    if (screen !== 'workspace' || !client) return;
+    let cancelled = false;
+
+    const syncRules = async () => {
+      await ensureCallPushRules(client);
+      const serverMutes = await syncAndCleanupMutePushRules(client);
+      if (cancelled) return;
+      updateNotificationPrefs((prev) => {
+        const nextRooms = { ...prev.rooms };
+        for (const [rid, until] of Object.entries(serverMutes)) {
+          nextRooms[rid] = { ...(nextRooms[rid] ?? { muteUntil: null }), muteUntil: until };
+        }
+        // Clear any local timed mutes that already expired
+        const now = Date.now();
+        for (const [rid, ov] of Object.entries(nextRooms)) {
+          if (ov.muteUntil !== null && ov.muteUntil !== MUTE_FOREVER && ov.muteUntil <= now) {
+            if (!ov.soundId && !ov.ringtoneId) delete nextRooms[rid];
+            else nextRooms[rid] = { ...ov, muteUntil: null };
+          }
+        }
+        return { ...prev, rooms: nextRooms };
+      });
+    };
+
+    void syncRules();
+    const timer = window.setInterval(() => {
+      void syncAndCleanupMutePushRules(client).catch(() => {});
+    }, 60_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [screen, client]);
+
+  // Handle deep-link ?room= and ?call=&answer=1 from push notification cold start
+  useEffect(() => {
+    if (screen !== 'workspace' || !client) return;
+    let consumed = false;
+    if (pendingUrlRoomRef.current) {
+      const rid = pendingUrlRoomRef.current;
+      pendingUrlRoomRef.current = null;
+      setSettingsOpen(false);
+      setActiveRoomId(rid);
+      consumed = true;
+    }
+    if (pendingUrlCallRef.current) {
+      const { callId, autoAnswer } = pendingUrlCallRef.current;
+      pendingUrlCallRef.current = null;
+      if (autoAnswer) {
+        calls.requestAutoAnswer?.(callId);
+      }
+      consumed = true;
+    }
+    if (consumed) {
+      clearUrlSearchParams();
+    }
+  }, [screen, client, calls]);
+
+  // Handle Service Worker postMessage events (OPEN_ROOM, CALL_ACTION)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | { type?: string; roomId?: string; action?: string; callId?: string }
+        | undefined;
+      if (!data?.type) return;
+      if (data.type === 'OPEN_ROOM' && data.roomId) {
+        setSettingsOpen(false);
+        setActiveRoomId(data.roomId);
+      } else if (data.type === 'CALL_ACTION') {
+        if (data.action === 'answer') {
+          if (data.callId) calls.requestAutoAnswer?.(data.callId);
+          else void calls.answer();
+        } else if (data.action === 'reject') {
+          calls.reject();
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, [calls]);
+
   // Auto-open pending DM from ?chat=<login> or inviter_id once workspace is ready
   useEffect(() => {
     if (screen !== 'workspace' || !client) return;
@@ -438,13 +566,38 @@ export function App() {
     });
   }, []);
 
-  const handleToggleMute = useCallback((roomId: string) => {
-    setChatPrefs((prev) => {
-      const next = toggleMutedRoom(prev, roomId);
-      saveChatPrefs(next);
-      return next;
-    });
-  }, []);
+  const handleSetRoomMute = useCallback(
+    (roomId: string, muteUntil: number | null) => {
+      setRoomMuteLocal(roomId, muteUntil);
+      setChatPrefs((prev) => {
+        const currentlyMuted = prev.mutedRoomIds.includes(roomId);
+        const wantMuted = muteUntil !== null;
+        if (currentlyMuted === wantMuted) return prev;
+        const next = toggleMutedRoom(prev, roomId);
+        saveChatPrefs(next);
+        return next;
+      });
+      if (client) {
+        void setServerRoomMute(
+          client,
+          roomId,
+          muteUntil,
+          notifPrefs.calls.callsInMutedChats,
+        );
+      }
+      roomsState.refresh();
+    },
+    [client, notifPrefs.calls.callsInMutedChats, roomsState],
+  );
+
+  const handleToggleMute = useCallback(
+    (roomId: string) => {
+      const muted =
+        isRoomMutedNow(notifPrefs, roomId) || isRoomMuted(chatPrefs, roomId);
+      handleSetRoomMute(roomId, muted ? null : MUTE_FOREVER);
+    },
+    [notifPrefs, chatPrefs, handleSetRoomMute],
+  );
 
   const handleSelectRoom = useCallback((rid: string) => {
     setSettingsOpen(false);
@@ -672,6 +825,12 @@ export function App() {
           invites={roomsState.invites}
           activeRoomId={settingsOpen ? null : activeRoomId}
           chatPrefs={chatPrefs}
+          notifPrefs={notifPrefs}
+          callingRoomId={
+            calls.activeCall?.phase === 'incoming'
+              ? calls.activeCall.roomId
+              : null
+          }
           canInstallPwa={pwaInstall.canInstall}
           compact={sidebar.isDesktop && sidebar.isCompact}
           onInstallPwa={() => void pwaInstall.promptInstall()}
@@ -682,6 +841,7 @@ export function App() {
           onOpenDrawer={handleOpenDrawer}
           onTogglePin={handleTogglePin}
           onToggleMute={handleToggleMute}
+          onSetRoomMute={handleSetRoomMute}
           onOpenSettings={handleOpenSettings}
         />
         <SidebarResizeHandle
@@ -722,17 +882,28 @@ export function App() {
             room={activeRoom}
             chatMeta={activeChatMeta}
             partnerUserId={activeChatMeta?.partnerUserId ?? null}
-            isMuted={isRoomMuted(chatPrefs, activeRoom.roomId)}
+            isMuted={
+              isRoomMutedNow(notifPrefs, activeRoom.roomId) ||
+              isRoomMuted(chatPrefs, activeRoom.roomId)
+            }
             updateAvailable={pwaUpdate.needRefresh}
             onApplyUpdate={pwaUpdate.updateNow}
             onDismissUpdate={pwaUpdate.dismiss}
             onToggleMute={handleToggleActiveRoomMute}
+            onSetRoomMute={(until) =>
+              handleSetRoomMute(activeRoom.roomId, until)
+            }
             onMemberInvited={roomsState.refresh}
             onBack={handleBackToChatList}
             onStartCall={(rid, partnerId) => void calls.startCall(rid, partnerId)}
             onExpandCall={handleExpandCall}
+            onAcceptCall={() => void calls.answer()}
+            onRejectCall={calls.reject}
+            activeCall={calls.activeCall}
             activeCallRoomId={calls.activeCall?.roomId ?? null}
             callBusy={calls.activeCall !== null}
+            allChats={roomsState.chats}
+            savedRoom={roomsState.savedRoom}
           />
         ) : (
           <EmptyChatState onOpenNewChat={handleOpenNewDirectChat} />
@@ -792,6 +963,13 @@ export function App() {
           />
         )}
       </Suspense>
+
+      <InAppNotificationToast
+        client={client}
+        banner={notifier.activeBanner}
+        onOpenRoom={handleSelectRoom}
+        onDismiss={notifier.dismissBanner}
+      />
 
       <CallLayer
         client={client}

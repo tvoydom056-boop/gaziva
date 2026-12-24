@@ -10,8 +10,27 @@ export type MessageKind =
   | 'image'
   | 'file'
   | 'voice'
+  | 'call'
   | 'deleted'
   | 'undecryptable';
+
+export type CallRecordOutcome =
+  | 'answered'
+  | 'missed'
+  | 'declined'
+  | 'cancelled'
+  | 'no_answer'
+  | 'busy'
+  | 'failed'
+  | 'answered_elsewhere';
+
+export interface CallRecordMeta {
+  callId: string;
+  direction: 'incoming' | 'outgoing';
+  outcome: CallRecordOutcome;
+  startedAt: number;
+  durationMs: number | null;
+}
 
 export interface ReactionSummary {
   key: string;
@@ -58,10 +77,15 @@ export interface TimelineMessage {
   isUndecryptable: boolean;
   isDeleted?: boolean;
   edited?: boolean;
+  isSilent?: boolean;
+  isForwarded?: boolean;
+  forwardedFrom?: string;
+  mentions?: string[];
   reactions?: ReactionSummary[];
   replyTo?: ReplyPreview | null;
   media?: MediaAttachmentMeta;
   transcript?: TranscriptData | null;
+  call?: CallRecordMeta;
 }
 
 export interface TimelineEventLike {
@@ -79,6 +103,8 @@ export interface AggregateContext {
   myUserId: string;
   resolveSenderName?: (userId: string) => string;
   isEventReadByOthers?: (eventId: string) => boolean;
+  /** Optional clock override for deterministic call-timeout evaluation in tests */
+  now?: number;
 }
 
 export const QUICK_REACTIONS = ['❤️', '🔥', '😂', '👍', '👀', '🎉'] as const;
@@ -149,12 +175,181 @@ function previewSummaryForMessage(msg: TimelineMessage): string {
   if (msg.isUndecryptable || msg.kind === 'undecryptable') {
     return 'Зашифрованное сообщение';
   }
+  if (msg.kind === 'call') return `📞 ${msg.body}`;
   if (msg.kind === 'image') return msg.body && msg.body !== msg.media?.filename ? `📷 ${msg.body}` : '📷 Фото';
   if (msg.kind === 'voice') {
     return msg.transcript?.text ? `🎤 ${msg.transcript.text}` : '🎤 Голосовое сообщение';
   }
   if (msg.kind === 'file') return `📎 ${msg.media?.filename || msg.body || 'Файл'}`;
   return msg.body;
+}
+
+export function formatCallRecordLabel(call: CallRecordMeta): string {
+  switch (call.outcome) {
+    case 'answered':
+      return call.direction === 'incoming'
+        ? 'Входящий звонок'
+        : 'Исходящий звонок';
+    case 'missed':
+      return 'Пропущенный звонок';
+    case 'declined':
+      return 'Звонок отклонён';
+    case 'cancelled':
+      return 'Отменённый звонок';
+    case 'no_answer':
+      return 'Нет ответа';
+    case 'busy':
+      return 'Абонент занят';
+    case 'failed':
+      return 'Сбой звонка';
+    case 'answered_elsewhere':
+      return 'Принят на другом устройстве';
+  }
+}
+
+export function formatCallRecordDuration(durationMs: number | null): string {
+  if (durationMs === null || !Number.isFinite(durationMs) || durationMs <= 0) {
+    return '';
+  }
+  const totalSec = Math.max(1, Math.round(durationMs / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) {
+    return `${hours} ч ${mins} мин`;
+  }
+  if (mins > 0) {
+    return secs > 0 ? `${mins} мин ${secs} с` : `${mins} мин`;
+  }
+  return `${secs} с`;
+}
+
+interface RawCallGroup {
+  callId: string;
+  invite?: TimelineEventLike;
+  answer?: TimelineEventLike;
+  reject?: TimelineEventLike;
+  hangup?: TimelineEventLike;
+  selectAnswer?: TimelineEventLike;
+}
+
+function buildCallRecord(
+  group: RawCallGroup,
+  myUserId: string,
+  now: number,
+): CallRecordMeta | null {
+  const invite = group.invite;
+  if (!invite) return null;
+
+  const direction: 'incoming' | 'outgoing' =
+    invite.senderId === myUserId ? 'outgoing' : 'incoming';
+  const startedAt = invite.timestamp;
+  const rawLifetime = invite.content.lifetime;
+  const lifetimeMs =
+    typeof rawLifetime === 'number' && Number.isFinite(rawLifetime) && rawLifetime > 0
+      ? rawLifetime
+      : 60_000;
+
+  if (group.answer) {
+    const durationMs =
+      group.hangup && group.hangup.timestamp >= group.answer.timestamp
+        ? group.hangup.timestamp - group.answer.timestamp
+        : null;
+    return {
+      callId: group.callId,
+      direction,
+      outcome: 'answered',
+      startedAt,
+      durationMs,
+    };
+  }
+
+  const hangupReason =
+    typeof group.hangup?.content.reason === 'string'
+      ? group.hangup.content.reason
+      : null;
+
+  if (hangupReason === 'answered_elsewhere') {
+    return {
+      callId: group.callId,
+      direction,
+      outcome: 'answered_elsewhere',
+      startedAt,
+      durationMs: null,
+    };
+  }
+
+  if (hangupReason === 'user_busy') {
+    return {
+      callId: group.callId,
+      direction,
+      outcome: 'busy',
+      startedAt,
+      durationMs: null,
+    };
+  }
+
+  if (hangupReason === 'ice_failed' || hangupReason === 'ice_timeout') {
+    return {
+      callId: group.callId,
+      direction,
+      outcome: 'failed',
+      startedAt,
+      durationMs: null,
+    };
+  }
+
+  if (group.reject) {
+    return {
+      callId: group.callId,
+      direction,
+      outcome: 'declined',
+      startedAt,
+      durationMs: null,
+    };
+  }
+
+  if (group.hangup) {
+    if (hangupReason === 'invite_timeout') {
+      return {
+        callId: group.callId,
+        direction,
+        outcome: direction === 'incoming' ? 'missed' : 'no_answer',
+        startedAt,
+        durationMs: null,
+      };
+    }
+    const hangupByCaller = group.hangup.senderId === invite.senderId;
+    if (hangupByCaller) {
+      return {
+        callId: group.callId,
+        direction,
+        outcome: direction === 'incoming' ? 'missed' : 'cancelled',
+        startedAt,
+        durationMs: null,
+      };
+    }
+    return {
+      callId: group.callId,
+      direction,
+      outcome: 'declined',
+      startedAt,
+      durationMs: null,
+    };
+  }
+
+  // Only invite exists: render as missed / no_answer once lifetime expires
+  if (now - startedAt > lifetimeMs) {
+    return {
+      callId: group.callId,
+      direction,
+      outcome: direction === 'incoming' ? 'missed' : 'no_answer',
+      startedAt,
+      durationMs: null,
+    };
+  }
+
+  return null;
 }
 
 /**
@@ -171,7 +366,7 @@ export function aggregateTimelineEvents(
 ): TimelineMessage[] {
   const resolveName = context.resolveSenderName ?? fallbackSenderName;
 
-  // Pass 1: Collect edits, reactions, and transcripts
+  // Pass 1: Collect edits, reactions, transcripts, and call events
   const editsByTarget = new Map<
     string,
     { senderId: string; body: string; timestamp: number }
@@ -179,9 +374,43 @@ export function aggregateTimelineEvents(
   // targetId -> emoji -> Map<senderId, reactionEventId>
   const reactionsByTarget = new Map<string, Map<string, Map<string, string>>>();
   const transcriptsByTarget = new Map<string, TranscriptData>();
+  const callsById = new Map<string, RawCallGroup>();
+  const now = context.now ?? Date.now();
 
   for (const ev of events) {
     if (ev.isRedacted || ev.isDecryptionFailure) continue;
+
+    // 1.0 Call signaling events (`m.call.*`, ignoring candidates/negotiate)
+    if (
+      ev.type === 'm.call.invite' ||
+      ev.type === 'm.call.answer' ||
+      ev.type === 'm.call.hangup' ||
+      ev.type === 'm.call.reject' ||
+      ev.type === 'm.call.select_answer'
+    ) {
+      const callId =
+        typeof ev.content.call_id === 'string' ? ev.content.call_id : '';
+      if (!callId) continue;
+      let group = callsById.get(callId);
+      if (!group) {
+        group = { callId };
+        callsById.set(callId, group);
+      }
+      if (ev.type === 'm.call.invite' && !group.invite) {
+        group.invite = ev;
+      } else if (ev.type === 'm.call.answer' && !group.answer) {
+        group.answer = ev;
+      } else if (ev.type === 'm.call.reject' && !group.reject) {
+        group.reject = ev;
+      } else if (ev.type === 'm.call.select_answer' && !group.selectAnswer) {
+        group.selectAnswer = ev;
+      } else if (ev.type === 'm.call.hangup') {
+        if (!group.hangup || ev.timestamp >= group.hangup.timestamp) {
+          group.hangup = ev;
+        }
+      }
+      continue;
+    }
 
     // 1a. Reactions (`m.reaction` with `m.annotation`)
     if (ev.type === 'm.reaction') {
@@ -264,7 +493,39 @@ export function aggregateTimelineEvents(
   const messageById = new Map<string, TimelineMessage>();
   const replyTargets = new Map<string, string>();
 
+  const emittedCallIds = new Set<string>();
+
   for (const ev of events) {
+    // Emit call history record at the position of its m.call.invite
+    if (ev.type === 'm.call.invite' && !ev.isRedacted && !ev.isDecryptionFailure) {
+      const callId =
+        typeof ev.content.call_id === 'string' ? ev.content.call_id : '';
+      if (callId && !emittedCallIds.has(callId)) {
+        const group = callsById.get(callId);
+        if (group && group.invite?.id === ev.id) {
+          const record = buildCallRecord(group, context.myUserId, now);
+          if (record) {
+            emittedCallIds.add(callId);
+            const callMsg: TimelineMessage = {
+              id: ev.id,
+              senderId: ev.senderId,
+              senderName: resolveName(ev.senderId),
+              kind: 'call',
+              body: formatCallRecordLabel(record),
+              timestamp: record.startedAt,
+              isOwn: record.direction === 'outgoing',
+              status: null,
+              isUndecryptable: false,
+              call: record,
+            };
+            messages.push(callMsg);
+            messageById.set(ev.id, callMsg);
+          }
+        }
+      }
+      continue;
+    }
+
     // Only render message or encrypted events (not reactions/transcripts/edits/state)
     const isEncryptedType = ev.type === 'm.room.encrypted';
     const isMessageType = ev.type === 'm.room.message';
@@ -428,6 +689,20 @@ export function aggregateTimelineEvents(
       }
     }
 
+    const rawMentions = ev.content['m.mentions'] as
+      | { user_ids?: unknown }
+      | undefined;
+    const mentions = Array.isArray(rawMentions?.user_ids)
+      ? rawMentions.user_ids.filter((u): u is string => typeof u === 'string')
+      : undefined;
+    const isSilent = ev.content['ru.gaziva.silent'] === true;
+    const forwardedFrom =
+      typeof ev.content['ru.gaziva.forwarded_from'] === 'string'
+        ? (ev.content['ru.gaziva.forwarded_from'] as string)
+        : undefined;
+    const isForwarded =
+      ev.content['ru.gaziva.forwarded'] === true || Boolean(forwardedFrom);
+
     const msg: TimelineMessage = {
       id: ev.id,
       senderId: ev.senderId,
@@ -439,6 +714,10 @@ export function aggregateTimelineEvents(
       status,
       isUndecryptable: false,
       edited,
+      isSilent: isSilent || undefined,
+      isForwarded: isForwarded || undefined,
+      forwardedFrom,
+      mentions: mentions && mentions.length > 0 ? mentions : undefined,
       reactions: reactionSummaries,
       media,
       transcript,

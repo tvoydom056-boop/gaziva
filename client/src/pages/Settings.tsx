@@ -10,13 +10,12 @@ import type { MatrixClient } from 'matrix-js-sdk';
 import { AppShell } from '../components/AppShell';
 import { Avatar } from '../components/Avatar';
 import { CallSettingsModal } from '../components/call/CallSettingsModal';
+import { NotificationSettingsPanel } from '../components/NotificationSettingsPanel';
 import { RecoveryKeyDialog } from '../components/RecoveryKeyDialog';
 import { buildProfileLink } from '../lib/inviteLinks';
 import {
   isAutoTranscribeEnabled,
-  isSoundEnabled,
   setAutoTranscribeEnabled,
-  setSoundEnabled,
 } from '../lib/sound';
 import {
   getStoredTheme,
@@ -24,6 +23,18 @@ import {
   THEMES,
   type ThemeId,
 } from '../lib/theme';
+import {
+  getStoredWallpaperId,
+  saveCustomWallpaper,
+  setWallpaperPreset,
+  WALLPAPER_PRESETS,
+  type WallpaperPresetId,
+} from '../lib/wallpaper';
+import {
+  getNotificationPrefs,
+  isMuteTimestampActive,
+} from '../lib/notificationPrefs';
+import { setServerRoomMute } from '../matrix/pushRules';
 import {
   changeAccountPassword,
   deleteOwnDevice,
@@ -111,7 +122,11 @@ export function SettingsPage({
 
   // Appearance & Chat preferences
   const [activeTheme, setActiveTheme] = useState<ThemeId>(() => getStoredTheme());
-  const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+  const [activeWallpaper, setActiveWallpaper] = useState<WallpaperPresetId>(() =>
+    getStoredWallpaperId(),
+  );
+  const [wallpaperError, setWallpaperError] = useState<string | null>(null);
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
   const [autoTranscribeOn, setAutoTranscribeOn] = useState<boolean>(() =>
     isAutoTranscribeEnabled(),
   );
@@ -246,12 +261,6 @@ export function SettingsPage({
   const handleSelectTheme = (themeId: ThemeId) => {
     const applied = setTheme(themeId);
     setActiveTheme(applied);
-  };
-
-  const handleToggleSound = () => {
-    const next = !soundOn;
-    setSoundOn(next);
-    setSoundEnabled(next);
   };
 
   const handleToggleAutoTranscribe = () => {
@@ -576,6 +585,81 @@ export function SettingsPage({
               );
             })}
           </div>
+
+          {/* Chat Wallpapers */}
+          <div className="pt-3 border-t border-border-subtle space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[13px] font-medium text-text-primary">
+                Обои чата
+              </p>
+              <input
+                ref={wallpaperInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setWallpaperError(null);
+                  void saveCustomWallpaper(file)
+                    .then(() => setActiveWallpaper('custom'))
+                    .catch((err) =>
+                      setWallpaperError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Не удалось сохранить фон',
+                      ),
+                    );
+                }}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => wallpaperInputRef.current?.click()}
+                className="h-8 px-2.5 rounded-lg bg-surface-elevated border border-border-default text-[12px] font-medium text-text-primary hover:bg-canvas cursor-pointer"
+              >
+                Свой фон
+              </button>
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+              {WALLPAPER_PRESETS.map((wp) => {
+                const selected = wp.id === activeWallpaper;
+                return (
+                  <button
+                    key={wp.id}
+                    type="button"
+                    onClick={() => {
+                      setWallpaperPreset(wp.id);
+                      setActiveWallpaper(wp.id);
+                    }}
+                    aria-pressed={selected}
+                    className={`h-12 rounded-xl border text-[11px] font-medium text-white/90 flex items-end justify-center pb-1 transition-all cursor-pointer ${
+                      selected
+                        ? 'border-accent-solid ring-2 ring-accent-solid/50'
+                        : 'border-border-default hover:border-text-muted'
+                    }`}
+                    style={{
+                      backgroundColor: wp.backgroundColor,
+                      backgroundImage: wp.backgroundImage,
+                      backgroundSize: wp.backgroundSize ?? 'cover',
+                    }}
+                  >
+                    {wp.label}
+                  </button>
+                );
+              })}
+            </div>
+            {activeWallpaper === 'custom' && (
+              <p className="text-[11.5px] text-online">
+                Установлен свой фон (хранится локально на этом устройстве)
+              </p>
+            )}
+            {wallpaperError && (
+              <p role="alert" className="text-[12px] text-danger-text">
+                {wallpaperError}
+              </p>
+            )}
+          </div>
         </section>
 
         {/* Chat & Voice preferences */}
@@ -585,35 +669,6 @@ export function SettingsPage({
           </h2>
 
           <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[14px] leading-[20px] font-medium text-text-primary">
-                Звук входящих сообщений
-              </p>
-              <p className="text-[12px] leading-[16px] text-text-secondary">
-                Мягкий локальный сигнал при новых сообщениях
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={soundOn}
-              aria-label="Звук входящих сообщений"
-              onClick={handleToggleSound}
-              className={`shrink-0 relative w-12 h-7 rounded-full transition-colors cursor-pointer ${
-                soundOn
-                  ? 'bg-accent-solid'
-                  : 'bg-surface-elevated border border-border-default'
-              }`}
-            >
-              <span
-                className={`block w-5 h-5 rounded-full bg-text-primary transition-transform ${
-                  soundOn ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-          </div>
-
-          <div className="pt-3 border-t border-border-subtle flex items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[14px] leading-[20px] font-medium text-text-primary">
                 Авто-расшифровка голосовых
@@ -653,10 +708,10 @@ export function SettingsPage({
             >
               <span className="min-w-0">
                 <span className="block text-[14px] leading-[20px] font-medium text-text-primary">
-                  Звук и звонки
+                  Устройства звука и звонков
                 </span>
                 <span className="block text-[12px] leading-[16px] text-text-secondary">
-                  Микрофон, динамик, шумоподавление и рингтон
+                  Микрофон, динамик, шумоподавление и тест звука
                 </span>
               </span>
               <svg
@@ -680,6 +735,26 @@ export function SettingsPage({
             returnFocusRef={callSettingsBtnRef}
           />
         </section>
+
+        {/* Notifications, Sounds, Calls, Custom Sounds & Web Push */}
+        <NotificationSettingsPanel
+          push={push}
+          pushBusy={pushBusy}
+          pushFeedback={pushFeedback}
+          pushError={pushError}
+          onTogglePush={() => void handleTogglePush()}
+          onTestPush={() => void handleTestPush()}
+          onOpenCallDevices={() => setCallSettingsOpen(true)}
+          onCallsInMutedChanged={(allowCalls) => {
+            if (!client) return;
+            const current = getNotificationPrefs();
+            for (const [rid, ov] of Object.entries(current.rooms)) {
+              if (isMuteTimestampActive(ov.muteUntil)) {
+                void setServerRoomMute(client, rid, ov.muteUntil, allowCalls);
+              }
+            }
+          }}
+        />
 
         {/* PWA install for Android */}
         {(effectiveCanInstall || isStandalonePwa) && (
@@ -707,77 +782,6 @@ export function SettingsPage({
             </div>
           </section>
         )}
-
-        {/* Notifications (v1 preserved) */}
-        <section className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <h2 className="text-[15px] leading-[21px] font-semibold text-text-primary">
-                Уведомления
-              </h2>
-              <p className="text-[12px] leading-[16px] text-text-secondary">
-                В пуш попадает только «Gaziva — Новое сообщение», без текста
-                переписки
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={push.enabled}
-              aria-label="Включить уведомления"
-              disabled={pushBusy || !push.supported || push.iosNeedsStandalone}
-              onClick={() => void handleTogglePush()}
-              className={`shrink-0 relative w-12 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
-                push.enabled
-                  ? 'bg-accent-solid'
-                  : 'bg-surface-elevated border border-border-default'
-              }`}
-            >
-              <span
-                className={`block w-5 h-5 rounded-full bg-text-primary transition-transform ${
-                  push.enabled ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-          </div>
-
-          {push.iosNeedsStandalone && (
-            <p className="p-2.5 rounded-xl bg-warning-bg border border-warning-border text-warning-text text-[12px] leading-[17px]">
-              На iPhone уведомления работают только в установленном приложении:
-              нажмите «Поделиться» → «На экран «Домой»» и откройте Gaziva с
-              домашнего экрана.
-            </p>
-          )}
-
-          {!push.supported && (
-            <p className="text-[12px] leading-[16px] text-text-muted">
-              Этот браузер не поддерживает Web Push уведомления.
-            </p>
-          )}
-
-          {pushFeedback && (
-            <p className="text-[12px] leading-[16px] text-online">
-              {pushFeedback}
-            </p>
-          )}
-          {pushError && (
-            <p
-              role="alert"
-              className="text-[12px] leading-[16px] text-danger-text"
-            >
-              {pushError}
-            </p>
-          )}
-
-          <button
-            type="button"
-            disabled={!push.enabled}
-            onClick={() => void handleTestPush()}
-            className="w-full min-h-11 px-4 rounded-xl bg-surface-elevated border border-border-default text-[14px] font-medium text-text-primary hover:bg-canvas disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-not-allowed"
-          >
-            Отправить тестовое уведомление
-          </button>
-        </section>
 
         {/* Security / E2EE (v1 preserved) */}
         <section className="bg-surface border border-border-subtle rounded-2xl p-4 space-y-3">

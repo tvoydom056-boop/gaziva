@@ -170,6 +170,21 @@ vi.mock('matrix-js-sdk', async (importOriginal) => {
 vi.mock('../../src/lib/audioDevices', () => ({
   playTone: vi.fn(() => ({ stop: vi.fn() })),
   startLevelMeter: vi.fn(() => ({ stop: vi.fn() })),
+  createAudioContext: vi.fn(() => null),
+  supportsOutputSelection: vi.fn(() => false),
+  applySinkId: vi.fn(async () => {}),
+}));
+
+const mockStartRingtoneLoop = vi.fn((..._args: unknown[]) => ({ stop: vi.fn() }));
+const mockPlaySoundOnce = vi.fn((..._args: unknown[]) => ({ stop: vi.fn() }));
+vi.mock('../../src/lib/soundEngine', () => ({
+  startRingtoneLoop: (...args: unknown[]) => mockStartRingtoneLoop(...args),
+  playSoundOnce: (...args: unknown[]) => mockPlaySoundOnce(...args),
+}));
+
+const mockStartVibrationLoop = vi.fn((..._args: unknown[]) => ({ stop: vi.fn() }));
+vi.mock('../../src/lib/vibration', () => ({
+  startVibrationLoop: (...args: unknown[]) => mockStartVibrationLoop(...args),
 }));
 
 import {
@@ -558,6 +573,49 @@ describe('useCall state machine', () => {
         await latest!.toggleScreenshare();
       });
       expect(call.setScreensharingEnabled).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('ringtone and vibration orchestration', () => {
+    it('starts ringtone and vibration on incoming call and stops them on reject', () => {
+      const ringStop = vi.fn();
+      const vibStop = vi.fn();
+      mockStartRingtoneLoop.mockReturnValueOnce({ stop: ringStop });
+      mockStartVibrationLoop.mockReturnValueOnce({ stop: vibStop });
+
+      const client = new FakeClient();
+      renderWith(client);
+
+      const incoming = new FakeCall('c-ring-1', '!dm:chat.gaziva.ru', 'ringing');
+      act(() => {
+        client.emit('Call.incoming', incoming);
+      });
+
+      expect(mockStartRingtoneLoop).toHaveBeenCalled();
+      expect(mockStartVibrationLoop).toHaveBeenCalled();
+
+      act(() => {
+        latest!.reject();
+      });
+      expect(ringStop).toHaveBeenCalled();
+      expect(vibStop).toHaveBeenCalled();
+    });
+
+    it('auto-answers incoming call when requestAutoAnswer was primed from push notification', async () => {
+      const client = new FakeClient();
+      renderWith(client);
+
+      act(() => {
+        latest!.requestAutoAnswer?.('c-push-ans');
+      });
+
+      const incoming = new FakeCall('c-push-ans', '!dm:chat.gaziva.ru', 'ringing');
+      await act(async () => {
+        client.emit('Call.incoming', incoming);
+        await Promise.resolve();
+      });
+
+      expect(incoming.answer).toHaveBeenCalledWith(true, false);
     });
   });
 });

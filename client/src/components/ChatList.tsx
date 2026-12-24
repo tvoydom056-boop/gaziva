@@ -11,6 +11,11 @@ import {
   type ChatPrefs,
 } from '../lib/chatPrefs';
 import { formatDateLabel, formatMessageTime } from '../lib/groupByDate';
+import {
+  formatMuteRemaining,
+  MUTE_FOREVER,
+  type NotificationPrefs,
+} from '../lib/notificationPrefs';
 import type { ChatListItem, InviteListItem } from '../matrix/rooms';
 import { Avatar } from './Avatar';
 
@@ -24,6 +29,8 @@ interface ChatListProps {
   invites: InviteListItem[];
   activeRoomId: string | null;
   chatPrefs?: ChatPrefs;
+  notifPrefs?: NotificationPrefs;
+  callingRoomId?: string | null;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
   onSelectRoom: (roomId: string) => void;
@@ -33,6 +40,7 @@ interface ChatListProps {
   onOpenDrawer?: () => void;
   onTogglePin?: (roomId: string) => void;
   onToggleMute?: (roomId: string) => void;
+  onSetRoomMute?: (roomId: string, muteUntil: number | null) => void;
   /** Backwards-compatible fallback if drawer is not provided */
   onOpenSettings?: () => void;
   /** Компактный режим (только аватарки) при сужении сайдбара на десктопе */
@@ -139,11 +147,14 @@ interface ChatListItemRowProps {
   isActive: boolean;
   isPinned: boolean;
   isMuted: boolean;
+  muteRemainingLabel: string | null;
+  isRinging: boolean;
   menuOpen: boolean;
   onSelect: (roomId: string) => void;
   onOpenMenu: (roomId: string | null) => void;
   onTogglePin?: (roomId: string) => void;
   onToggleMute?: (roomId: string) => void;
+  onSetRoomMute?: (roomId: string, muteUntil: number | null) => void;
   compact?: boolean;
 }
 
@@ -153,15 +164,18 @@ const ChatListItemRow = memo(function ChatListItemRow({
   isActive,
   isPinned,
   isMuted,
+  muteRemainingLabel,
+  isRinging,
   menuOpen,
   onSelect,
   onOpenMenu,
   onTogglePin,
   onToggleMute,
+  onSetRoomMute,
   compact = false,
 }: ChatListItemRowProps) {
   const longPressRef = useRef<number | null>(null);
-  const canCustomize = !item.isSaved && Boolean(onTogglePin || onToggleMute);
+  const canCustomize = !item.isSaved && Boolean(onTogglePin || onToggleMute || onSetRoomMute);
 
   if (compact) {
     return (
@@ -289,23 +303,35 @@ const ChatListItemRow = memo(function ChatListItemRow({
                 </span>
               )}
               {isMuted && (
-                <svg
-                  className={`shrink-0 w-3.5 h-3.5 ${
+                <span
+                  className={`shrink-0 inline-flex items-center gap-0.5 text-[10.5px] ${
                     isActive ? 'text-[#c8dff5]' : 'text-text-muted'
                   }`}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-label="Без звука"
                   data-testid={`muted-icon-${item.roomId}`}
+                  title={
+                    muteRemainingLabel
+                      ? `Без звука (${muteRemainingLabel})`
+                      : 'Без звука'
+                  }
                 >
-                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                  <line x1="23" y1="9" x2="17" y2="15" />
-                  <line x1="17" y1="9" x2="23" y2="15" />
-                </svg>
+                  <svg
+                    className="w-3.5 h-3.5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-label="Без звука"
+                  >
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    <line x1="23" y1="9" x2="17" y2="15" />
+                    <line x1="17" y1="9" x2="23" y2="15" />
+                  </svg>
+                  {muteRemainingLabel && muteRemainingLabel !== 'навсегда' && (
+                    <span className="tabular-nums">{muteRemainingLabel}</span>
+                  )}
+                </span>
               )}
             </div>
 
@@ -358,16 +384,18 @@ const ChatListItemRow = memo(function ChatListItemRow({
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <p
               className={`min-w-0 text-[13px] leading-[18px] truncate ${
-                item.isTyping
-                  ? isActive
-                    ? 'text-white font-medium'
-                    : 'text-accent-text font-medium'
-                  : isActive
-                    ? 'text-[#c8dff5]'
-                    : 'text-text-secondary'
+                isRinging
+                  ? 'text-online font-semibold animate-pulse'
+                  : item.isTyping
+                    ? isActive
+                      ? 'text-white font-medium'
+                      : 'text-accent-text font-medium'
+                    : isActive
+                      ? 'text-[#c8dff5]'
+                      : 'text-text-secondary'
               }`}
             >
-              {item.lastMessagePreview || 'Нет сообщений'}
+              {isRinging ? '📞 Звонит…' : item.lastMessagePreview || 'Нет сообщений'}
             </p>
 
             <div className="shrink-0 flex items-center gap-1.5">
@@ -430,19 +458,65 @@ const ChatListItemRow = memo(function ChatListItemRow({
               <span>{isPinned ? 'Открепить' : 'Закрепить'}</span>
             </button>
           )}
-          {onToggleMute && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onToggleMute(item.roomId);
-                onOpenMenu(null);
-              }}
-              className="w-full min-h-11 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
-            >
-              <span aria-hidden="true">{isMuted ? '🔔' : '🔇'}</span>
-              <span>{isMuted ? 'Включить звук' : 'Выключить звук'}</span>
-            </button>
+          {onSetRoomMute ? (
+            isMuted ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onSetRoomMute(item.roomId, null);
+                  onOpenMenu(null);
+                }}
+                className="w-full min-h-11 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+              >
+                <span aria-hidden="true">🔔</span>
+                <span>Включить звук</span>
+              </button>
+            ) : (
+              <div className="pt-1 border-t border-border-subtle space-y-0.5">
+                <p className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                  Выключить звук
+                </p>
+                {[
+                  { label: 'На 1 час', ms: 3_600_000 },
+                  { label: 'На 8 часов', ms: 8 * 3_600_000 },
+                  { label: 'На 2 дня', ms: 48 * 3_600_000 },
+                  { label: 'Навсегда', ms: null },
+                ].map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSetRoomMute(
+                        item.roomId,
+                        opt.ms === null ? MUTE_FOREVER : Date.now() + opt.ms,
+                      );
+                      onOpenMenu(null);
+                    }}
+                    className="w-full min-h-9 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+                  >
+                    <span aria-hidden="true">🔇</span>
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            )
+          ) : (
+            onToggleMute && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onToggleMute(item.roomId);
+                  onOpenMenu(null);
+                }}
+                className="w-full min-h-11 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+              >
+                <span aria-hidden="true">{isMuted ? '🔔' : '🔇'}</span>
+                <span>{isMuted ? 'Включить звук' : 'Выключить звук'}</span>
+              </button>
+            )
           )}
         </div>
       )}
@@ -457,6 +531,8 @@ export function ChatList({
   invites,
   activeRoomId,
   chatPrefs = EMPTY_CHAT_PREFS,
+  notifPrefs,
+  callingRoomId = null,
   canInstallPwa = false,
   onInstallPwa,
   onSelectRoom,
@@ -466,6 +542,7 @@ export function ChatList({
   onOpenDrawer,
   onTogglePin,
   onToggleMute,
+  onSetRoomMute,
   onOpenSettings,
   compact = false,
 }: ChatListProps) {
@@ -738,22 +815,30 @@ export function ChatList({
 
         {/* Chat rows */}
         <div>
-          {visibleItems.map((item) => (
-            <ChatListItemRow
-              key={item.roomId}
-              client={client}
-              item={item}
-              isActive={item.roomId === activeRoomId}
-              isPinned={isRoomPinned(chatPrefs, item.roomId)}
-              isMuted={isRoomMuted(chatPrefs, item.roomId)}
-              menuOpen={openMenuRoomId === item.roomId}
-              onSelect={onSelectRoom}
-              onOpenMenu={setOpenMenuRoomId}
-              onTogglePin={onTogglePin}
-              onToggleMute={onToggleMute}
-              compact={compact}
-            />
-          ))}
+          {visibleItems.map((item) => {
+            const muteUntil = notifPrefs?.rooms[item.roomId]?.muteUntil;
+            const remaining = formatMuteRemaining(muteUntil);
+            const muted = remaining !== null || isRoomMuted(chatPrefs, item.roomId);
+            return (
+              <ChatListItemRow
+                key={item.roomId}
+                client={client}
+                item={item}
+                isActive={item.roomId === activeRoomId}
+                isPinned={isRoomPinned(chatPrefs, item.roomId)}
+                isMuted={muted}
+                muteRemainingLabel={remaining}
+                isRinging={callingRoomId === item.roomId}
+                menuOpen={openMenuRoomId === item.roomId}
+                onSelect={onSelectRoom}
+                onOpenMenu={setOpenMenuRoomId}
+                onTogglePin={onTogglePin}
+                onToggleMute={onToggleMute}
+                onSetRoomMute={onSetRoomMute}
+                compact={compact}
+              />
+            );
+          })}
         </div>
 
         {!compact &&

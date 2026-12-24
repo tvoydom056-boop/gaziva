@@ -6,14 +6,14 @@ import {
   MsgType,
   RelationType,
   RoomEvent,
+  RoomStateEvent,
   type MatrixClient,
   type MatrixEvent,
   type Room,
 } from 'matrix-js-sdk';
-import {
-  isAutoTranscribeEnabled,
-  playIncomingMessageSound,
-} from '../lib/sound';
+import { getNotificationPrefs } from '../lib/notificationPrefs';
+import { isAutoTranscribeEnabled } from '../lib/sound';
+import { playSoundOnce } from '../lib/soundEngine';
 import {
   aggregateTimelineEvents,
   type TimelineEventLike,
@@ -35,23 +35,45 @@ export type { TimelineMessage } from '../lib/timelineAggregator';
 
 export type TranscribeState = 'idle' | 'loading' | 'error';
 
+export interface SendMessageOptions {
+  silent?: boolean;
+  quoteText?: string;
+}
+
 export interface UseTimelineResult {
   messages: TimelineMessage[];
+  pinnedEventIds: string[];
   hasMoreHistory: boolean;
   isLoadingHistory: boolean;
   unreadCount: number;
   transcribeStates: Record<string, TranscribeState>;
   transcribeErrors: Record<string, string>;
   loadOlder: () => Promise<boolean>;
-  sendMessage: (text: string, replyToEventId?: string) => Promise<void>;
+  sendMessage: (
+    text: string,
+    replyToEventId?: string,
+    options?: SendMessageOptions,
+  ) => Promise<void>;
   editMessage: (eventId: string, newText: string) => Promise<void>;
   deleteMessage: (eventId: string) => Promise<void>;
   toggleReaction: (eventId: string, emoji: string) => Promise<void>;
-  sendImage: (file: File, caption?: string, replyToEventId?: string) => Promise<void>;
-  sendFile: (file: File, caption?: string, replyToEventId?: string) => Promise<void>;
+  togglePinMessage: (eventId: string) => Promise<void>;
+  sendImage: (
+    file: File,
+    caption?: string,
+    replyToEventId?: string,
+    options?: SendMessageOptions,
+  ) => Promise<void>;
+  sendFile: (
+    file: File,
+    caption?: string,
+    replyToEventId?: string,
+    options?: SendMessageOptions,
+  ) => Promise<void>;
   sendVoice: (
     recording: VoiceRecordingResult,
     replyToEventId?: string,
+    options?: SendMessageOptions,
   ) => Promise<void>;
   transcribeVoiceMessage: (message: TimelineMessage) => Promise<void>;
   retryMessage: (message: TimelineMessage) => Promise<void>;
@@ -130,6 +152,7 @@ export function useTimeline(
   options: { isSavedRoom?: boolean; isMuted?: boolean } = {},
 ): UseTimelineResult {
   const [messages, setMessages] = useState<TimelineMessage[]>([]);
+  const [pinnedEventIds, setPinnedEventIds] = useState<string[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -143,16 +166,15 @@ export function useTimeline(
   const rawByIdRef = useRef<Map<string, MatrixEvent>>(new Map());
   const lastReceiptEventIdRef = useRef<string | null>(null);
   const loadingHistoryRef = useRef(false);
-  const seenIncomingIdsRef = useRef<Set<string>>(new Set());
-  const initializedRoomIdRef = useRef<string | null>(null);
   const attemptedAutoTranscribeRef = useRef<Set<string>>(new Set());
 
   const roomId = room?.roomId ?? null;
 
   const syncFromRoom = useCallback(
-    (allowSound = false) => {
+    (_unused?: boolean) => {
       if (!client || !room) {
         setMessages([]);
+        setPinnedEventIds([]);
         setHasMoreHistory(false);
         setUnreadCount(0);
         rawByIdRef.current = new Map();
@@ -191,32 +213,19 @@ export function useTimeline(
         isEventReadByOthers,
       });
 
-      // Sound notification strictly for brand-new incoming messages after initial sync
-      const isRoomInitialized = initializedRoomIdRef.current === room.roomId;
-      let hasNewIncoming = false;
-      for (const msg of nextMessages) {
-        if (!msg.isOwn && !msg.isDeleted) {
-          if (!seenIncomingIdsRef.current.has(msg.id)) {
-            seenIncomingIdsRef.current.add(msg.id);
-            if (
-              isRoomInitialized &&
-              allowSound &&
-              !options.isSavedRoom &&
-              !options.isMuted
-            ) {
-              hasNewIncoming = true;
-            }
-          }
-        }
-      }
-      if (!isRoomInitialized) {
-        initializedRoomIdRef.current = room.roomId;
-      }
-      if (hasNewIncoming) {
-        playIncomingMessageSound();
-      }
-
       setMessages(nextMessages);
+
+      const pinnedState = room.currentState?.getStateEvents(
+        'm.room.pinned_events',
+        '',
+      );
+      const rawPinned = (pinnedState?.getContent() as { pinned?: unknown } | undefined)
+        ?.pinned;
+      setPinnedEventIds(
+        Array.isArray(rawPinned)
+          ? rawPinned.filter((id): id is string => typeof id === 'string')
+          : [],
+      );
 
       const backToken = room
         .getLiveTimeline()
@@ -228,15 +237,13 @@ export function useTimeline(
         : countUnreadIncoming(nextMessages, myUserId, room);
       setUnreadCount(unread);
     },
-    [client, room, partnerUserId, options.isSavedRoom, options.isMuted],
+    [client, room, partnerUserId, options.isSavedRoom],
   );
 
   // Reset per-room refs when switching rooms
   useEffect(() => {
     lastReceiptEventIdRef.current = null;
     loadingHistoryRef.current = false;
-    seenIncomingIdsRef.current = new Set();
-    initializedRoomIdRef.current = null;
     setTranscribeStates({});
     setTranscribeErrors({});
     syncFromRoom(false);
@@ -285,11 +292,21 @@ export function useTimeline(
       }
     };
 
+    const onStateEvent = (event: MatrixEvent) => {
+      if (
+        event.getRoomId() === room.roomId &&
+        event.getType() === 'm.room.pinned_events'
+      ) {
+        syncFromRoom(false);
+      }
+    };
+
     client.on(RoomEvent.Timeline, onRoomTimeline);
     client.on(RoomEvent.LocalEchoUpdated, onLocalEcho);
     client.on(RoomEvent.Receipt, onReceipt);
     client.on(RoomEvent.Redaction, onRedaction);
     client.on(RoomEvent.TimelineReset, onTimelineReset);
+    client.on(RoomStateEvent.Events, onStateEvent);
     client.on(MatrixEventEvent.Decrypted, onDecrypted);
 
     return () => {
@@ -298,6 +315,7 @@ export function useTimeline(
       client.off(RoomEvent.Receipt, onReceipt);
       client.off(RoomEvent.Redaction, onRedaction);
       client.off(RoomEvent.TimelineReset, onTimelineReset);
+      client.off(RoomStateEvent.Events, onStateEvent);
       client.off(MatrixEventEvent.Decrypted, onDecrypted);
     };
   }, [client, room, syncFromRoom]);
@@ -409,28 +427,88 @@ export function useTimeline(
     }
   }, [client, room, syncFromRoom]);
 
+  const playSentSoundIfEnabled = useCallback((silent?: boolean) => {
+    if (silent) return;
+    const prefs = getNotificationPrefs();
+    if (!prefs.sentSound) return;
+    playSoundOnce('sent', {
+      volume: Math.max(0.08, prefs.volume * 0.55),
+      deviceId: prefs.outputDeviceId,
+    });
+  }, []);
+
   const sendMessage = useCallback(
-    async (text: string, replyToEventId?: string) => {
+    async (
+      text: string,
+      replyToEventId?: string,
+      sendOpts?: SendMessageOptions,
+    ) => {
       if (!client || !room) return;
       const trimmed = text.trim();
       if (!trimmed) return;
 
-      if (replyToEventId) {
-        await client.sendEvent(room.roomId, EventType.RoomMessage, {
-          msgtype: MsgType.Text,
-          body: trimmed,
-          'm.relates_to': {
-            'm.in_reply_to': {
-              event_id: replyToEventId,
-            },
-          },
-        });
-      } else {
-        await client.sendTextMessage(room.roomId, trimmed);
+      const finalBody = sendOpts?.quoteText
+        ? `> ${sendOpts.quoteText.replace(/\n+/g, ' ')}\n\n${trimmed}`
+        : trimmed;
+
+      // Detect @mentions against room members
+      const mentionedUserIds: string[] = [];
+      const myUserId = client.getUserId();
+      if (finalBody.includes('@')) {
+        const members = room.getMembers();
+        for (const m of members) {
+          if (m.userId === myUserId) continue;
+          const lp = m.userId.replace(/^@/, '').split(':')[0];
+          if (!lp) continue;
+          const escaped = lp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`(^|\\s)@${escaped}(?=$|[\\s.,!?:;)])`, 'i');
+          if (re.test(finalBody)) {
+            mentionedUserIds.push(m.userId);
+          }
+        }
       }
+
+      const content: Record<string, unknown> = {
+        msgtype: MsgType.Text,
+        body: finalBody,
+      };
+      if (replyToEventId) {
+        content['m.relates_to'] = {
+          'm.in_reply_to': {
+            event_id: replyToEventId,
+          },
+        };
+      }
+      if (mentionedUserIds.length > 0) {
+        content['m.mentions'] = { user_ids: mentionedUserIds };
+      }
+      if (sendOpts?.silent) {
+        content['ru.gaziva.silent'] = true;
+      }
+
+      playSentSoundIfEnabled(sendOpts?.silent);
+      await client.sendEvent(room.roomId, EventType.RoomMessage, content as never);
       syncFromRoom(false);
     },
-    [client, room, syncFromRoom],
+    [client, room, syncFromRoom, playSentSoundIfEnabled],
+  );
+
+  const togglePinMessage = useCallback(
+    async (eventId: string) => {
+      if (!client || !room) return;
+      const exists = pinnedEventIds.includes(eventId);
+      const nextPinned = exists
+        ? pinnedEventIds.filter((id) => id !== eventId)
+        : [...pinnedEventIds, eventId];
+      await client.sendStateEvent(
+        room.roomId,
+        'm.room.pinned_events',
+        { pinned: nextPinned },
+        '',
+      );
+      setPinnedEventIds(nextPinned);
+    },
+    [client, room, pinnedEventIds],
   );
 
   const editMessage = useCallback(
@@ -488,26 +566,43 @@ export function useTimeline(
   );
 
   const sendImage = useCallback(
-    async (file: File, caption?: string, replyToEventId?: string) => {
+    async (
+      file: File,
+      caption?: string,
+      replyToEventId?: string,
+      sendOpts?: SendMessageOptions,
+    ) => {
       if (!client || !room) return;
+      playSentSoundIfEnabled(sendOpts?.silent);
       await sendEncryptedImage(client, room.roomId, file, caption, replyToEventId);
       syncFromRoom(false);
     },
-    [client, room, syncFromRoom],
+    [client, room, syncFromRoom, playSentSoundIfEnabled],
   );
 
   const sendFile = useCallback(
-    async (file: File, caption?: string, replyToEventId?: string) => {
+    async (
+      file: File,
+      caption?: string,
+      replyToEventId?: string,
+      sendOpts?: SendMessageOptions,
+    ) => {
       if (!client || !room) return;
+      playSentSoundIfEnabled(sendOpts?.silent);
       await sendEncryptedFile(client, room.roomId, file, caption, replyToEventId);
       syncFromRoom(false);
     },
-    [client, room, syncFromRoom],
+    [client, room, syncFromRoom, playSentSoundIfEnabled],
   );
 
   const sendVoice = useCallback(
-    async (recording: VoiceRecordingResult, replyToEventId?: string) => {
+    async (
+      recording: VoiceRecordingResult,
+      replyToEventId?: string,
+      sendOpts?: SendMessageOptions,
+    ) => {
       if (!client || !room) return;
+      playSentSoundIfEnabled(sendOpts?.silent);
       const res = await sendEncryptedVoice(
         client,
         room.roomId,
@@ -544,7 +639,7 @@ export function useTimeline(
           });
       }
     },
-    [client, room, syncFromRoom],
+    [client, room, syncFromRoom, playSentSoundIfEnabled],
   );
 
   const retryMessage = useCallback(
@@ -598,6 +693,7 @@ export function useTimeline(
 
   return {
     messages,
+    pinnedEventIds,
     hasMoreHistory,
     isLoadingHistory,
     unreadCount,
@@ -608,6 +704,7 @@ export function useTimeline(
     editMessage,
     deleteMessage,
     toggleReaction,
+    togglePinMessage,
     sendImage,
     sendFile,
     sendVoice,

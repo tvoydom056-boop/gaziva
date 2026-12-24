@@ -11,6 +11,7 @@ import type { MatrixClient } from 'matrix-js-sdk';
 import type { TranscribeState } from '../hooks/useTimeline';
 import { groupByDate, isSameMessageSeries } from '../lib/groupByDate';
 import type { TimelineMessage } from '../lib/timelineAggregator';
+import { useChatWallpaperStyle } from '../lib/wallpaper';
 import { DateSeparator } from './DateSeparator';
 import type { LightboxImageData } from './Lightbox';
 import { MessageBubble } from './MessageBubble';
@@ -29,6 +30,10 @@ interface MessageListProps {
   unreadCount: number;
   searchQuery?: string;
   activeSearchMessageId?: string | null;
+  jumpToMessageId?: string | null;
+  pinnedEventIds?: readonly string[];
+  selectionMode?: boolean;
+  selectedIds?: ReadonlySet<string>;
   transcribeStates?: Record<string, TranscribeState>;
   transcribeErrors?: Record<string, string>;
   previewVoiceRateById?: Record<string, 1 | 1.5 | 2>;
@@ -37,9 +42,15 @@ interface MessageListProps {
   onRetryMessage: (message: TimelineMessage) => void;
   onOpenRecovery: () => void;
   onReply?: (message: TimelineMessage) => void;
+  onReplyWithQuote?: (message: TimelineMessage, quoteText: string) => void;
   onEdit?: (message: TimelineMessage) => void;
   onDelete?: (message: TimelineMessage) => void;
   onToggleReaction?: (eventId: string, emoji: string) => void;
+  onForward?: (message: TimelineMessage) => void;
+  onTogglePin?: (eventId: string) => void;
+  onStartSelect?: (message: TimelineMessage) => void;
+  onToggleSelect?: (messageId: string) => void;
+  onCallBack?: () => void;
   onOpenLightbox?: (data: LightboxImageData) => void;
   onRequestTranscribe?: (message: TimelineMessage) => void;
   onDropFile?: (file: File) => void;
@@ -62,6 +73,10 @@ export function MessageList({
   unreadCount,
   searchQuery = '',
   activeSearchMessageId = null,
+  jumpToMessageId = null,
+  pinnedEventIds = [],
+  selectionMode = false,
+  selectedIds,
   transcribeStates = {},
   transcribeErrors = {},
   previewVoiceRateById = {},
@@ -70,14 +85,23 @@ export function MessageList({
   onRetryMessage,
   onOpenRecovery,
   onReply,
+  onReplyWithQuote,
   onEdit,
   onDelete,
   onToggleReaction,
+  onForward,
+  onTogglePin,
+  onStartSelect,
+  onToggleSelect,
+  onCallBack,
   onOpenLightbox,
   onRequestTranscribe,
   onDropFile,
   onBottomStateChange,
 }: MessageListProps) {
+  const wallpaperStyle = useChatWallpaperStyle();
+  const [autoPlayVoiceId, setAutoPlayVoiceId] = useState<string | null>(null);
+  const pinnedSet = useMemo(() => new Set(pinnedEventIds), [pinnedEventIds]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isAtBottomRef = useRef(true);
   const initialScrolledRef = useRef(false);
@@ -130,6 +154,30 @@ export function MessageList({
       jumpToMessage(activeSearchMessageId);
     }
   }, [activeSearchMessageId, jumpToMessage]);
+
+  useEffect(() => {
+    if (jumpToMessageId) {
+      jumpToMessage(jumpToMessageId);
+    }
+  }, [jumpToMessageId, jumpToMessage]);
+
+  // Auto-play next consecutive voice message when one finishes
+  const handleVoiceEnded = useCallback(
+    (finishedId: string) => {
+      const idx = messages.findIndex((m) => m.id === finishedId);
+      if (idx === -1) {
+        setAutoPlayVoiceId(null);
+        return;
+      }
+      const next = messages[idx + 1];
+      if (next && next.kind === 'voice' && !next.isDeleted && next.media) {
+        setAutoPlayVoiceId(next.id);
+      } else {
+        setAutoPlayVoiceId(null);
+      }
+    },
+    [messages],
+  );
 
   const scrollToBottom = useCallback((smooth: boolean) => {
     const el = containerRef.current;
@@ -251,6 +299,7 @@ export function MessageList({
   return (
     <div
       className="relative flex-1 min-h-0 flex flex-col chat-canvas-bg"
+      style={wallpaperStyle}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -322,6 +371,17 @@ export function MessageList({
                     transcribeState={transcribeStates[msg.id]}
                     transcribeError={transcribeErrors[msg.id]}
                     initialVoiceRate={previewVoiceRateById[msg.id]}
+                    autoPlayVoice={autoPlayVoiceId === msg.id}
+                    isPinned={pinnedSet.has(msg.id)}
+                    selectionMode={selectionMode}
+                    isSelected={Boolean(selectedIds?.has(msg.id))}
+                    onToggleSelect={onToggleSelect}
+                    onStartSelect={onStartSelect}
+                    onForward={onForward}
+                    onTogglePin={onTogglePin}
+                    onReplyWithQuote={onReplyWithQuote}
+                    onVoiceEnded={handleVoiceEnded}
+                    onCallBack={onCallBack}
                     onRetry={onRetryMessage}
                     onOpenRecovery={onOpenRecovery}
                     onReply={onReply}

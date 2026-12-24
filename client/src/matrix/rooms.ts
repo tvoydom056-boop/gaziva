@@ -333,13 +333,33 @@ export async function createGroupRoom(
   return created.room_id;
 }
 
-function formatEventPreview(event: MatrixEvent | undefined): string {
+function formatEventPreview(
+  event: MatrixEvent | undefined,
+  myUserId?: string,
+  room?: Room,
+): string {
   if (!event) return 'Нет сообщений';
   if (event.isRedacted()) return 'Сообщение удалено';
 
   const type = event.getType();
   if (event.isDecryptionFailure() || type === EventType.RoomMessageEncrypted) {
     return 'Зашифрованное сообщение';
+  }
+  if (type === EventType.CallInvite) {
+    const isOutgoing = Boolean(myUserId && event.getSender() === myUserId);
+    const callId = (event.getContent() as { call_id?: string })?.call_id;
+    if (callId && room) {
+      const timeline = room.getLiveTimeline().getEvents();
+      const hasAnswer = timeline.some(
+        (e) =>
+          e.getType() === EventType.CallAnswer &&
+          (e.getContent() as { call_id?: string })?.call_id === callId,
+      );
+      if (!hasAnswer) {
+        return isOutgoing ? '📞 Исходящий звонок' : '📞 Пропущенный звонок';
+      }
+    }
+    return isOutgoing ? '📞 Исходящий звонок' : '📞 Входящий звонок';
   }
   if (type !== EventType.RoomMessage) {
     return '';
@@ -385,7 +405,11 @@ function getLatestPreviewEvent(room: Room): MatrixEvent | undefined {
     const ev = timeline[i];
     if (!ev) continue;
     const type = ev.getType();
-    if (type !== EventType.RoomMessage && type !== EventType.RoomMessageEncrypted) {
+    if (
+      type !== EventType.RoomMessage &&
+      type !== EventType.RoomMessageEncrypted &&
+      type !== EventType.CallInvite
+    ) {
       continue;
     }
     // Skip replacement events in preview if original is shown, or use replacement text
@@ -440,11 +464,29 @@ function computeRoomUnreadCount(room: Room, myUserId: string): number {
   if (sdkCount > 0) return sdkCount;
 
   const events = room.getLiveTimeline().getEvents();
+  const answeredCallIds = new Set<string>();
+  for (const ev of events) {
+    if (ev.getType() === EventType.CallAnswer) {
+      const cid = (ev.getContent() as { call_id?: string })?.call_id;
+      if (cid) answeredCallIds.add(cid);
+    }
+  }
   let count = 0;
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i];
     if (!ev) continue;
-    if (ev.getType() !== EventType.RoomMessage && ev.getType() !== EventType.RoomMessageEncrypted) {
+    const type = ev.getType();
+    const isMissedCall =
+      type === EventType.CallInvite &&
+      ev.getSender() !== myUserId &&
+      !answeredCallIds.has(
+        ((ev.getContent() as { call_id?: string })?.call_id) ?? '',
+      );
+    if (
+      type !== EventType.RoomMessage &&
+      type !== EventType.RoomMessageEncrypted &&
+      !isMissedCall
+    ) {
       continue;
     }
     if (ev.getSender() === myUserId) continue;
@@ -603,7 +645,7 @@ export function listRoomsAndInvites(
       avatarMxc: isSaved ? null : avatarMxc,
       lastMessagePreview: isTyping
         ? 'Печатает…'
-        : formatEventPreview(latestEvent),
+        : formatEventPreview(latestEvent, myUserId, room),
       lastMessageTs,
       unreadCount: isSaved ? 0 : computeRoomUnreadCount(room, myUserId),
       isSaved,
