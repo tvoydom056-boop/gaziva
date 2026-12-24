@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import { useNotificationPrefs } from '../hooks/useNotificationPrefs';
 import {
   customSoundIdToPreset,
   listCustomSounds,
+  saveCustomSound,
+  subscribeCustomSounds,
+  type CustomSoundKind,
   type CustomSoundMeta,
 } from '../lib/customSounds';
 import { buildProfileLink, extractLocalpart } from '../lib/inviteLinks';
@@ -16,6 +19,8 @@ import {
   MESSAGE_SOUND_PRESETS,
   playSoundOnce,
   RINGTONE_PRESETS,
+  startRingtoneLoop,
+  type SoundHandle,
 } from '../lib/soundEngine';
 import type { TimelineMessage } from '../lib/timelineAggregator';
 import {
@@ -174,11 +179,108 @@ export function ChatInfoDrawer({
   const [fileError, setFileError] = useState<string | null>(null);
   const [muteMenuOpen, setMuteMenuOpen] = useState(false);
   const [customSounds, setCustomSounds] = useState<CustomSoundMeta[]>([]);
+  const [uploadingSoundKind, setUploadingSoundKind] = useState<CustomSoundKind | null>(
+    null,
+  );
+  const [soundFeedback, setSoundFeedback] = useState<string | null>(null);
+  const [soundError, setSoundError] = useState<string | null>(null);
+  const [playingPreview, setPlayingPreview] = useState<'message' | 'ringtone' | null>(
+    null,
+  );
+  const messageSoundInputRef = useRef<HTMLInputElement | null>(null);
+  const ringtoneInputRef = useRef<HTMLInputElement | null>(null);
+  const previewHandleRef = useRef<SoundHandle | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
+
+  const stopSoundPreview = () => {
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    if (previewHandleRef.current) {
+      previewHandleRef.current.stop();
+      previewHandleRef.current = null;
+    }
+    setPlayingPreview(null);
+  };
 
   useEffect(() => {
-    if (!open) return;
-    void listCustomSounds().then(setCustomSounds);
+    if (!open) {
+      stopSoundPreview();
+      return;
+    }
+    const refreshSounds = () => {
+      void listCustomSounds().then(setCustomSounds);
+    };
+    refreshSounds();
+    const unsub = subscribeCustomSounds(refreshSounds);
+    return () => {
+      unsub();
+      stopSoundPreview();
+    };
   }, [open]);
+
+  const handleTogglePreview = (kind: 'message' | 'ringtone') => {
+    if (playingPreview === kind) {
+      stopSoundPreview();
+      return;
+    }
+    stopSoundPreview();
+    if (kind === 'message') {
+      const sid =
+        roomOverride?.soundId ||
+        (isGroup ? notifPrefs.group.soundId : notifPrefs.direct.soundId);
+      if (!sid || sid === 'none') return;
+      previewHandleRef.current = playSoundOnce(sid, {
+        volume: notifPrefs.volume,
+        deviceId: notifPrefs.outputDeviceId,
+      });
+      setPlayingPreview('message');
+      previewTimerRef.current = window.setTimeout(() => {
+        stopSoundPreview();
+      }, 4500);
+    } else {
+      const rid = roomOverride?.ringtoneId || notifPrefs.calls.ringtoneId;
+      if (!rid || rid === 'none') return;
+      previewHandleRef.current = startRingtoneLoop(rid, {
+        volume: notifPrefs.calls.ringVolume,
+        deviceId: notifPrefs.calls.ringtoneDeviceId,
+      });
+      setPlayingPreview('ringtone');
+      previewTimerRef.current = window.setTimeout(() => {
+        stopSoundPreview();
+      }, 5000);
+    }
+  };
+
+  const handleUploadCustomSound = async (
+    e: ChangeEvent<HTMLInputElement>,
+    kind: 'message' | 'ringtone',
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingSoundKind(kind);
+    setSoundFeedback(null);
+    setSoundError(null);
+    try {
+      const saved = await saveCustomSound(file, kind);
+      const preset = customSoundIdToPreset(saved.id);
+      if (kind === 'message') {
+        setRoomSoundLocal(roomId, { soundId: preset });
+      } else {
+        setRoomSoundLocal(roomId, { ringtoneId: preset });
+      }
+      setCustomSounds(await listCustomSounds());
+      setSoundFeedback(`Загружен и выбран: ${saved.name}`);
+    } catch (err) {
+      setSoundError(
+        err instanceof Error ? err.message : 'Не удалось загрузить аудиофайл',
+      );
+    } finally {
+      setUploadingSoundKind(null);
+    }
+  };
 
   const roomOverride = notifPrefs.rooms[roomId];
   const muteRemaining = formatMuteRemaining(roomOverride?.muteUntil);
@@ -199,6 +301,9 @@ export function ChatInfoDrawer({
     setMemberResults([]);
     setInviteFeedback(null);
     setInviteError(null);
+    setSoundFeedback(null);
+    setSoundError(null);
+    stopSoundPreview();
   }, [roomId]);
 
   useEffect(() => {
@@ -615,15 +720,34 @@ export function ChatInfoDrawer({
             {/* Per-chat sound & contact ringtone */}
             {!isSaved && (
               <div className="mt-3 w-full space-y-2 text-left pt-3 border-t border-border-subtle">
+                <input
+                  ref={messageSoundInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.ogg,.oga,.wav,.m4a,.aac,.webm"
+                  onChange={(e) => void handleUploadCustomSound(e, 'message')}
+                  className="hidden"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={ringtoneInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.ogg,.oga,.wav,.m4a,.aac,.webm"
+                  onChange={(e) => void handleUploadCustomSound(e, 'ringtone')}
+                  className="hidden"
+                  aria-hidden="true"
+                />
+
                 <div className="flex items-center gap-1.5">
                   <label className="min-w-0 flex-1 flex flex-col gap-0.5">
                     <span className="text-[11px] text-text-muted">Звук чата</span>
                     <select
                       aria-label="Звук чата"
                       value={roomOverride?.soundId ?? ''}
-                      onChange={(e) =>
-                        setRoomSoundLocal(roomId, { soundId: e.target.value })
-                      }
+                      onChange={(e) => {
+                        setSoundFeedback(null);
+                        setSoundError(null);
+                        setRoomSoundLocal(roomId, { soundId: e.target.value });
+                      }}
                       className="w-full h-9 px-2.5 rounded-xl bg-surface border border-border-default text-[12.5px] text-text-primary cursor-pointer"
                     >
                       <option value="">По умолчанию</option>
@@ -641,21 +765,40 @@ export function ChatInfoDrawer({
                   </label>
                   <button
                     type="button"
-                    onClick={() => {
-                      const sid =
-                        roomOverride?.soundId ||
-                        (isGroup
-                          ? notifPrefs.group.soundId
-                          : notifPrefs.direct.soundId);
-                      playSoundOnce(sid, {
-                        volume: notifPrefs.volume,
-                        deviceId: notifPrefs.outputDeviceId,
-                      });
-                    }}
-                    aria-label="Прослушать звук чата"
+                    onClick={() => handleTogglePreview('message')}
+                    aria-label={
+                      playingPreview === 'message'
+                        ? 'Остановить звук чата'
+                        : 'Прослушать звук чата'
+                    }
+                    title={playingPreview === 'message' ? 'Стоп' : 'Прослушать'}
                     className="shrink-0 self-end w-9 h-9 rounded-xl bg-surface border border-border-default text-text-primary hover:bg-surface-elevated flex items-center justify-center text-[12px] cursor-pointer"
                   >
-                    ▶
+                    {playingPreview === 'message' ? '■' : '▶'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingSoundKind !== null}
+                    onClick={() => messageSoundInputRef.current?.click()}
+                    aria-label="Загрузить свой звук для чата"
+                    title="Загрузить свой звук (MP3, OGG, WAV, M4A · до 1 МБ, 15 с)"
+                    data-testid="upload-chat-sound-button"
+                    className="shrink-0 self-end w-9 h-9 rounded-xl bg-surface border border-border-default text-text-secondary hover:text-text-primary hover:bg-surface-elevated disabled:opacity-50 flex items-center justify-center cursor-pointer"
+                  >
+                    <svg
+                      className="w-4 h-4"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="17 8 12 3 7 8" />
+                      <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
                   </button>
                 </div>
 
@@ -668,9 +811,11 @@ export function ChatInfoDrawer({
                       <select
                         aria-label="Рингтон контакта"
                         value={roomOverride?.ringtoneId ?? ''}
-                        onChange={(e) =>
-                          setRoomSoundLocal(roomId, { ringtoneId: e.target.value })
-                        }
+                        onChange={(e) => {
+                          setSoundFeedback(null);
+                          setSoundError(null);
+                          setRoomSoundLocal(roomId, { ringtoneId: e.target.value });
+                        }}
                         className="w-full h-9 px-2.5 rounded-xl bg-surface border border-border-default text-[12.5px] text-text-primary cursor-pointer"
                       >
                         <option value="">По умолчанию</option>
@@ -688,20 +833,58 @@ export function ChatInfoDrawer({
                     </label>
                     <button
                       type="button"
-                      onClick={() => {
-                        const rid =
-                          roomOverride?.ringtoneId || notifPrefs.calls.ringtoneId;
-                        playSoundOnce(rid === 'classic' ? 'bell' : rid, {
-                          volume: notifPrefs.calls.ringVolume,
-                          deviceId: notifPrefs.calls.ringtoneDeviceId,
-                        });
-                      }}
-                      aria-label="Прослушать рингтон контакта"
+                      onClick={() => handleTogglePreview('ringtone')}
+                      aria-label={
+                        playingPreview === 'ringtone'
+                          ? 'Остановить рингтон контакта'
+                          : 'Прослушать рингтон контакта'
+                      }
+                      title={playingPreview === 'ringtone' ? 'Стоп' : 'Прослушать'}
                       className="shrink-0 self-end w-9 h-9 rounded-xl bg-surface border border-border-default text-text-primary hover:bg-surface-elevated flex items-center justify-center text-[12px] cursor-pointer"
                     >
-                      ▶
+                      {playingPreview === 'ringtone' ? '■' : '▶'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploadingSoundKind !== null}
+                      onClick={() => ringtoneInputRef.current?.click()}
+                      aria-label="Загрузить свой рингтон для контакта"
+                      title="Загрузить свой рингтон (MP3, OGG, WAV, M4A · до 5 МБ, 60 с)"
+                      data-testid="upload-contact-ringtone-button"
+                      className="shrink-0 self-end w-9 h-9 rounded-xl bg-surface border border-border-default text-text-secondary hover:text-text-primary hover:bg-surface-elevated disabled:opacity-50 flex items-center justify-center cursor-pointer"
+                    >
+                      <svg
+                        className="w-4 h-4"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="17 8 12 3 7 8" />
+                        <line x1="12" y1="3" x2="12" y2="15" />
+                      </svg>
                     </button>
                   </div>
+                )}
+
+                {uploadingSoundKind && (
+                  <p className="text-[11.5px] text-text-secondary">
+                    Проверяем и сохраняем звук…
+                  </p>
+                )}
+                {soundFeedback && (
+                  <p className="text-[11.5px] text-online truncate">
+                    {soundFeedback}
+                  </p>
+                )}
+                {soundError && (
+                  <p role="alert" className="text-[11.5px] text-danger-text">
+                    {soundError}
+                  </p>
                 )}
               </div>
             )}
