@@ -75,7 +75,7 @@ export function IncomingCall({
       aria-labelledby={titleId}
       aria-describedby={descId}
       data-testid="incoming-call"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-canvas md:bg-black/75 md:backdrop-blur-sm"
+      className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-[70] flex items-center justify-center bg-canvas md:bg-black/75 md:backdrop-blur-sm"
     >
       <div className="w-full h-full flex flex-col items-center justify-between call-incoming-pt call-incoming-pb px-6 md:h-auto md:w-[360px] md:rounded-3xl md:bg-surface md:border md:border-border-default md:p-8 md:shadow-[0_16px_48px_rgba(0,0,0,0.65)] md:justify-start md:animate-pop-in">
         <div className="w-full flex flex-col items-center text-center">

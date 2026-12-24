@@ -27,6 +27,7 @@ import { getServerNameForClient, normalizeMatrixUserId } from '../matrix/rooms';
 import { Avatar } from './Avatar';
 import type { GroupMemberEntry } from './ChatHeader';
 import type { LightboxImageData } from './Lightbox';
+import { LogOutIcon, TrashIcon } from './icons';
 import { VoicePlayer } from './VoicePlayer';
 
 type InfoTab = 'media' | 'voice' | 'files' | 'members';
@@ -50,6 +51,7 @@ export interface ChatInfoDrawerProps {
   onOpenSearch: () => void;
   onToggleMute: () => void;
   onSetRoomMute?: (muteUntil: number | null) => void;
+  onRequestLeave?: () => void;
   onOpenLightbox: (data: LightboxImageData) => void;
   onMemberInvited?: () => void;
 }
@@ -161,6 +163,7 @@ export function ChatInfoDrawer({
   onOpenSearch,
   onToggleMute,
   onSetRoomMute,
+  onRequestLeave,
   onOpenLightbox,
   onMemberInvited,
 }: ChatInfoDrawerProps) {
@@ -933,6 +936,23 @@ export function ChatInfoDrawer({
               </div>
             )}
           </div>
+          {!isSaved && onRequestLeave && (
+            <div className="px-4 py-3 border-t border-border-subtle">
+              <button
+                type="button"
+                onClick={onRequestLeave}
+                data-testid="drawer-leave-button"
+                className="w-full min-h-11 px-3 rounded-xl flex items-center justify-center gap-2 text-[14px] font-medium text-danger-text bg-danger-bg/60 hover:bg-danger-bg border border-danger-border transition-colors cursor-pointer"
+              >
+                {isGroup ? (
+                  <LogOutIcon className="w-4 h-4 shrink-0" />
+                ) : (
+                  <TrashIcon className="w-4 h-4 shrink-0" />
+                )}
+                <span>{isGroup ? 'Покинуть группу' : 'Удалить чат'}</span>
+              </button>
+            </div>
+          )}
         </div>
       </aside>
     </>

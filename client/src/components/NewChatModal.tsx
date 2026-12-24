@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import { extractLocalpart } from '../lib/inviteLinks';
 import { Avatar } from './Avatar';
+import { CloseIcon } from './icons';
 
 interface DirectoryUser {
   userId: string;
@@ -320,7 +321,7 @@ export function NewChatModal({
                       aria-label={`Убрать ${u.displayName}`}
                       className="w-5 h-5 rounded-full hover:bg-white/15 flex items-center justify-center text-text-secondary hover:text-white cursor-pointer"
                     >
-                      ×
+                      <CloseIcon className="w-3 h-3" />
                     </button>
                   </span>
                 ))}

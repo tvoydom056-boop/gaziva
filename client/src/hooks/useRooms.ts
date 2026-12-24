@@ -112,6 +112,7 @@ export function useRooms(client: MatrixClient | null): UseRoomsResult {
 
     client.on(ClientEvent.Room, onUpdate);
     client.on(ClientEvent.AccountData, onUpdate);
+    client.on(RoomEvent.AccountData, onUpdate);
     client.on(RoomEvent.Timeline, onUpdate);
     client.on(RoomEvent.LocalEchoUpdated, onUpdate);
     client.on(RoomEvent.MyMembership, onUpdate);
@@ -127,6 +128,7 @@ export function useRooms(client: MatrixClient | null): UseRoomsResult {
     return () => {
       client.off(ClientEvent.Room, onUpdate);
       client.off(ClientEvent.AccountData, onUpdate);
+      client.off(RoomEvent.AccountData, onUpdate);
       client.off(RoomEvent.Timeline, onUpdate);
       client.off(RoomEvent.LocalEchoUpdated, onUpdate);
       client.off(RoomEvent.MyMembership, onUpdate);

@@ -28,6 +28,7 @@ interface MessageListProps {
   isLoadingHistory: boolean;
   isPartnerTyping: boolean;
   unreadCount: number;
+  firstUnreadId?: string | null;
   searchQuery?: string;
   activeSearchMessageId?: string | null;
   jumpToMessageId?: string | null;
@@ -71,6 +72,7 @@ export function MessageList({
   isLoadingHistory,
   isPartnerTyping,
   unreadCount,
+  firstUnreadId = null,
   searchQuery = '',
   activeSearchMessageId = null,
   jumpToMessageId = null,
@@ -240,8 +242,22 @@ export function MessageList({
 
     if (!initialScrolledRef.current && messages.length > 0) {
       initialScrolledRef.current = true;
-      el.scrollTop = el.scrollHeight;
       prevLastMessageIdRef.current = lastId;
+
+      if (firstUnreadId) {
+        const sep = document.getElementById('unread-separator');
+        if (sep && el.scrollHeight - sep.offsetTop > el.clientHeight) {
+          el.scrollTop = Math.max(0, sep.offsetTop - 8);
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+          const atBottom = dist <= SCROLL_BOTTOM_THRESHOLD;
+          isAtBottomRef.current = atBottom;
+          setShowFab(dist > FAB_SHOW_THRESHOLD);
+          onBottomStateChange?.(atBottom);
+          return;
+        }
+      }
+
+      el.scrollTop = el.scrollHeight;
       onBottomStateChange?.(true);
       requestAnimationFrame(() => {
         if (containerRef.current) {
@@ -259,7 +275,7 @@ export function MessageList({
         el.scrollTop = el.scrollHeight;
       }
     }
-  }, [messages, onBottomStateChange]);
+  }, [messages, firstUnreadId, onBottomStateChange]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -312,93 +328,105 @@ export function MessageList({
         }`}
         data-testid="message-list"
       >
-        {hasMoreHistory && (
-          <div className="pt-3 pb-1 flex justify-center">
-            <button
-              type="button"
-              disabled={isLoadingHistory}
-              onClick={() => void triggerLoadOlder()}
-              className="min-h-11 px-4 rounded-xl text-[13px] leading-[18px] font-medium text-accent-text hover:bg-surface disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              {isLoadingHistory
-                ? 'Загрузка истории…'
-                : 'Загрузить более ранние сообщения'}
-            </button>
-          </div>
-        )}
-
-        {messages.length === 0 ? (
-          <div
-            className="h-full min-h-[260px] flex flex-col items-center justify-center px-6 text-center"
-            data-testid="empty-chat-welcome"
-          >
-            <div className="w-full max-w-[320px] p-5 rounded-2xl bg-surface/90 border border-border-subtle shadow-[0_8px_32px_rgba(0,0,0,0.35)] flex flex-col items-center">
-              <div className="w-12 h-12 rounded-2xl bg-accent-soft border border-accent-solid/40 flex items-center justify-center mb-3 text-[22px]">
-                <span aria-hidden="true">🔒</span>
-              </div>
-              <p className="text-[15px] leading-[21px] font-semibold text-text-primary">
-                Напишите первое сообщение — всё защищено E2EE
-              </p>
-              <p className="mt-1.5 text-[13px] leading-[18px] text-text-secondary">
-                Сообщения, фото, файлы и голосовые шифруются на устройстве до
-                отправки на сервер.
-              </p>
+        <div className="mx-auto w-full max-w-[860px]">
+          {hasMoreHistory && (
+            <div className="pt-3 pb-1 flex justify-center">
+              <button
+                type="button"
+                disabled={isLoadingHistory}
+                onClick={() => void triggerLoadOlder()}
+                className="min-h-11 px-4 rounded-xl text-[13px] leading-[18px] font-medium text-accent-text hover:bg-surface disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {isLoadingHistory
+                  ? 'Загрузка истории…'
+                  : 'Загрузить более ранние сообщения'}
+              </button>
             </div>
-          </div>
-        ) : (
-          groups.map((group) => (
-            <section key={group.dateKey} aria-label={group.label}>
-              <DateSeparator label={group.label} />
-              {group.items.map((msg, idx) => {
-                const prev = group.items[idx - 1];
-                const next = group.items[idx + 1];
-                const isFirstInSeries = !isSameMessageSeries(prev, msg);
-                const isLastInSeries =
-                  !next || !isSameMessageSeries(msg, next);
+          )}
 
-                return (
-                  <MessageBubble
-                    key={msg.id}
-                    client={client}
-                    message={msg}
-                    isFirstInSeries={isFirstInSeries}
-                    isLastInSeries={isLastInSeries}
-                    isGroupChat={isGroupChat}
-                    senderAvatarMxc={senderAvatarsById[msg.senderId] ?? null}
-                    searchQuery={searchQuery}
-                    isHighlighted={highlightedId === msg.id}
-                    isActiveSearchMatch={activeSearchMessageId === msg.id}
-                    transcribeState={transcribeStates[msg.id]}
-                    transcribeError={transcribeErrors[msg.id]}
-                    initialVoiceRate={previewVoiceRateById[msg.id]}
-                    autoPlayVoice={autoPlayVoiceId === msg.id}
-                    isPinned={pinnedSet.has(msg.id)}
-                    selectionMode={selectionMode}
-                    isSelected={Boolean(selectedIds?.has(msg.id))}
-                    onToggleSelect={onToggleSelect}
-                    onStartSelect={onStartSelect}
-                    onForward={onForward}
-                    onTogglePin={onTogglePin}
-                    onReplyWithQuote={onReplyWithQuote}
-                    onVoiceEnded={handleVoiceEnded}
-                    onCallBack={onCallBack}
-                    onRetry={onRetryMessage}
-                    onOpenRecovery={onOpenRecovery}
-                    onReply={onReply}
-                    onEdit={onEdit}
-                    onDelete={onDelete}
-                    onToggleReaction={onToggleReaction}
-                    onJumpToMessage={jumpToMessage}
-                    onOpenLightbox={onOpenLightbox}
-                    onRequestTranscribe={onRequestTranscribe}
-                  />
-                );
-              })}
-            </section>
-          ))
-        )}
+          {messages.length === 0 ? (
+            <div
+              className="h-full min-h-[260px] flex flex-col items-center justify-center px-6 text-center"
+              data-testid="empty-chat-welcome"
+            >
+              <div className="w-full max-w-[320px] p-5 rounded-2xl bg-surface/90 border border-border-subtle shadow-[0_8px_32px_rgba(0,0,0,0.35)] flex flex-col items-center">
+                <div className="w-12 h-12 rounded-2xl bg-accent-soft border border-accent-solid/40 flex items-center justify-center mb-3 text-[22px]">
+                  <span aria-hidden="true">🔒</span>
+                </div>
+                <p className="text-[15px] leading-[21px] font-semibold text-text-primary">
+                  Напишите первое сообщение — всё защищено E2EE
+                </p>
+                <p className="mt-1.5 text-[13px] leading-[18px] text-text-secondary">
+                  Сообщения, фото, файлы и голосовые шифруются на устройстве до
+                  отправки на сервер.
+                </p>
+              </div>
+            </div>
+          ) : (
+            groups.map((group) => (
+              <section key={group.dateKey} aria-label={group.label}>
+                <DateSeparator label={group.label} />
+                {group.items.map((msg, idx) => {
+                  const prev = group.items[idx - 1];
+                  const next = group.items[idx + 1];
+                  const isFirstInSeries = !isSameMessageSeries(prev, msg);
+                  const isLastInSeries =
+                    !next || !isSameMessageSeries(msg, next);
 
-        <TypingIndicator visible={isPartnerTyping} />
+                  return (
+                    <div key={msg.id}>
+                      {firstUnreadId === msg.id && (
+                        <div
+                          id="unread-separator"
+                          data-testid="unread-separator"
+                          className="my-2 py-1 text-center text-[12.5px] font-medium text-accent-text bg-sidebar/70 rounded-lg"
+                        >
+                          Непрочитанные сообщения
+                        </div>
+                      )}
+                      <MessageBubble
+                        client={client}
+                        message={msg}
+                        isFirstInSeries={isFirstInSeries}
+                        isLastInSeries={isLastInSeries}
+                        isGroupChat={isGroupChat}
+                        senderAvatarMxc={senderAvatarsById[msg.senderId] ?? null}
+                        searchQuery={searchQuery}
+                        isHighlighted={highlightedId === msg.id}
+                        isActiveSearchMatch={activeSearchMessageId === msg.id}
+                        transcribeState={transcribeStates[msg.id]}
+                        transcribeError={transcribeErrors[msg.id]}
+                        initialVoiceRate={previewVoiceRateById[msg.id]}
+                        autoPlayVoice={autoPlayVoiceId === msg.id}
+                        isPinned={pinnedSet.has(msg.id)}
+                        selectionMode={selectionMode}
+                        isSelected={Boolean(selectedIds?.has(msg.id))}
+                        onToggleSelect={onToggleSelect}
+                        onStartSelect={onStartSelect}
+                        onForward={onForward}
+                        onTogglePin={onTogglePin}
+                        onReplyWithQuote={onReplyWithQuote}
+                        onVoiceEnded={handleVoiceEnded}
+                        onCallBack={onCallBack}
+                        onRetry={onRetryMessage}
+                        onOpenRecovery={onOpenRecovery}
+                        onReply={onReply}
+                        onEdit={onEdit}
+                        onDelete={onDelete}
+                        onToggleReaction={onToggleReaction}
+                        onJumpToMessage={jumpToMessage}
+                        onOpenLightbox={onOpenLightbox}
+                        onRequestTranscribe={onRequestTranscribe}
+                      />
+                    </div>
+                  );
+                })}
+              </section>
+            ))
+          )}
+
+          <TypingIndicator visible={isPartnerTyping} />
+        </div>
       </div>
 
       {/* Drag & drop overlay */}

@@ -2,6 +2,7 @@ import {
   EventType,
   KnownMembership,
   MsgType,
+  NotificationCountType,
   Preset,
   Visibility,
   type MatrixClient,
@@ -13,6 +14,7 @@ import {
   computeMessageStatus,
   type OutgoingMessageStatus,
 } from '../lib/messageStatus';
+import { formatTypingLabel } from '../lib/plural';
 
 export const SAVED_MESSAGES_EVENT_TYPE = 'ru.gaziva.saved_messages' as const;
 export const SAVED_MESSAGES_ROOM_NAME = 'Избранное';
@@ -24,6 +26,9 @@ export interface ChatListItem {
   lastMessagePreview: string;
   lastMessageTs: number;
   unreadCount: number;
+  mentionCount?: number;
+  markedUnread?: boolean;
+  lastMessageSender?: string | null;
   isSaved: boolean;
   isDirect: boolean;
   partnerUserId: string | null;
@@ -499,6 +504,34 @@ function computeRoomUnreadCount(room: Room, myUserId: string): number {
   return count;
 }
 
+function computeRoomMentionCount(room: Room): number {
+  if (typeof room.getUnreadNotificationCount !== 'function') return 0;
+  try {
+    return room.getUnreadNotificationCount(NotificationCountType.Highlight) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isRoomMarkedUnread(room: Room): boolean {
+  if (typeof room.getAccountData !== 'function') return false;
+  try {
+    const ev =
+      room.getAccountData('m.marked_unread') ??
+      room.getAccountData('com.famedly.marked_unread');
+    const content = ev?.getContent() as { unread?: unknown } | undefined;
+    return content?.unread === true;
+  } catch {
+    return false;
+  }
+}
+
+function getFirstWordName(fullName: string): string {
+  const trimmed = fullName.trim();
+  const spaceIdx = trimmed.indexOf(' ');
+  return spaceIdx > 0 ? trimmed.slice(0, spaceIdx) : trimmed;
+}
+
 /**
  * Splits rooms into:
  * - `savedRoom` (pinned first)
@@ -624,9 +657,18 @@ export function listRoomsAndInvites(
         (partnerUser.currentlyActive || partnerUser.presence === 'online'),
     );
 
-    const isTyping = activeMembers.some(
+    const typingMembers = activeMembers.filter(
       (m) => m.userId !== myUserId && m.typing,
     );
+    const isTyping = typingMembers.length > 0;
+    const typingLabel = isTyping
+      ? formatTypingLabel(
+          typingMembers.map((m) =>
+            getFirstWordName(formatUserDisplayName(client, room, m.userId)),
+          ),
+          isDirect,
+        )
+      : null;
 
     const isEncrypted = Boolean(
       room.currentState?.getStateEvents(EventType.RoomEncryption, ''),
@@ -639,15 +681,27 @@ export function listRoomsAndInvites(
       name = formatUserDisplayName(client, room, partnerUserId);
     }
 
+    let lastMessageSender: string | null = null;
+    if (!isDirect && !isSaved && latestEvent && !isTyping) {
+      const senderId = latestEvent.getSender();
+      if (senderId) {
+        lastMessageSender =
+          senderId === myUserId
+            ? 'Вы'
+            : getFirstWordName(formatUserDisplayName(client, room, senderId));
+      }
+    }
+
     const item: ChatListItem = {
       roomId: room.roomId,
       name,
       avatarMxc: isSaved ? null : avatarMxc,
-      lastMessagePreview: isTyping
-        ? 'Печатает…'
-        : formatEventPreview(latestEvent, myUserId, room),
+      lastMessagePreview: typingLabel ?? formatEventPreview(latestEvent, myUserId, room),
       lastMessageTs,
       unreadCount: isSaved ? 0 : computeRoomUnreadCount(room, myUserId),
+      mentionCount: isSaved ? 0 : computeRoomMentionCount(room),
+      markedUnread: isSaved ? false : isRoomMarkedUnread(room),
+      lastMessageSender,
       isSaved,
       isDirect,
       partnerUserId,

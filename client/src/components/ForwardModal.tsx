@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { MatrixClient } from 'matrix-js-sdk';
 import type { ChatListItem } from '../matrix/rooms';
 import { Avatar } from './Avatar';
+import { CloseIcon } from './icons';
 
 interface ForwardModalProps {
   open: boolean;
@@ -75,7 +76,7 @@ export function ForwardModal({
             aria-label="Закрыть"
             className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
           >
-            ✕
+            <CloseIcon className="w-4 h-4" />
           </button>
         </div>
 

@@ -296,7 +296,7 @@ export function CallScreen({
       aria-labelledby="call-title"
       data-testid="call-screen"
       data-phase={call.phase}
-      className="fixed inset-0 z-[70] bg-canvas flex flex-col animate-msg-in focus:outline-none"
+      className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h)] z-[70] bg-canvas flex flex-col animate-msg-in focus:outline-none"
     >
       <div className="pt-safe shrink-0">
         <div className="relative h-14 px-24 flex flex-col items-center justify-center">

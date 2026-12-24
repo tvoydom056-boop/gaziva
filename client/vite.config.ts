@@ -19,7 +19,7 @@ export default defineConfig({
         description: 'Личный зашифрованный чат',
         lang: 'ru',
         display: 'standalone',
-        orientation: 'portrait',
+        display_override: ['window-controls-overlay', 'standalone'],
         start_url: '/',
         scope: '/',
         background_color: '#0e1621',

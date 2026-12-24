@@ -217,7 +217,7 @@ export function MessageInput({
     if (groupMembers.length > 0) {
       const cursor = e.target.selectionStart ?? next.length;
       const beforeCursor = next.slice(0, cursor);
-      const match = /(?:^|\s)@([a-zA-Z0-9._-]*)$/.exec(beforeCursor);
+      const match = /(?:^|\s)@([\p{L}\p{N}._-]*)$/u.exec(beforeCursor);
       setMentionQuery(match ? (match[1] ?? '') : null);
     } else {
       setMentionQuery(null);
@@ -250,7 +250,7 @@ export function MessageInput({
     const cursor = el?.selectionStart ?? text.length;
     const before = text.slice(0, cursor);
     const after = text.slice(cursor);
-    const replaced = before.replace(/@[a-zA-Z0-9._-]*$/, `@${lp} `);
+    const replaced = before.replace(/@[\p{L}\p{N}._-]*$/u, `@${lp} `);
     const next = replaced + after;
     setText(next);
     setMentionQuery(null);
@@ -489,6 +489,7 @@ export function MessageInput({
         isKeyboardOpen ? 'pb-safe-keyboard' : 'pb-safe'
       }`}
     >
+      <div className="mx-auto w-full max-w-[860px]">
       {/* @mentions autocomplete popover */}
       {mentionCandidates.length > 0 && (
         <div
@@ -890,6 +891,7 @@ export function MessageInput({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

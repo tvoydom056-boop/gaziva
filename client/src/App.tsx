@@ -18,6 +18,7 @@ import { AppShell } from './components/AppShell';
 import { CallLayer } from './components/call/CallLayer';
 import { CallMiniBar } from './components/call/CallMiniBar';
 import { ChatList } from './components/ChatList';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { InAppNotificationToast } from './components/InAppNotificationToast';
 import { LogoMark } from './components/LogoMark';
 import { NavigationDrawer } from './components/NavigationDrawer';
@@ -31,10 +32,10 @@ import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { useRooms } from './hooks/useRooms';
 import { useSidebarResize } from './hooks/useSidebarResize';
 import {
-  isRoomMuted,
+  isRoomPinned,
   loadChatPrefs,
   saveChatPrefs,
-  toggleMutedRoom,
+  sortChatsWithPrefs,
   togglePinnedRoom,
   type ChatPrefs,
 } from './lib/chatPrefs';
@@ -190,6 +191,8 @@ export function App() {
     'direct' | 'group'
   >('direct');
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [leaveTargetRoomId, setLeaveTargetRoomId] = useState<string | null>(null);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
   const [callMinimized, setCallMinimized] = useState(false);
   const [chatPrefs, setChatPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
   const [myDisplayName, setMyDisplayName] = useState('');
@@ -569,14 +572,6 @@ export function App() {
   const handleSetRoomMute = useCallback(
     (roomId: string, muteUntil: number | null) => {
       setRoomMuteLocal(roomId, muteUntil);
-      setChatPrefs((prev) => {
-        const currentlyMuted = prev.mutedRoomIds.includes(roomId);
-        const wantMuted = muteUntil !== null;
-        if (currentlyMuted === wantMuted) return prev;
-        const next = toggleMutedRoom(prev, roomId);
-        saveChatPrefs(next);
-        return next;
-      });
       if (client) {
         void setServerRoomMute(
           client,
@@ -592,17 +587,92 @@ export function App() {
 
   const handleToggleMute = useCallback(
     (roomId: string) => {
-      const muted =
-        isRoomMutedNow(notifPrefs, roomId) || isRoomMuted(chatPrefs, roomId);
+      const muted = isRoomMutedNow(notifPrefs, roomId);
       handleSetRoomMute(roomId, muted ? null : MUTE_FOREVER);
     },
-    [notifPrefs, chatPrefs, handleSetRoomMute],
+    [notifPrefs, handleSetRoomMute],
   );
 
-  const handleSelectRoom = useCallback((rid: string) => {
-    setSettingsOpen(false);
-    setActiveRoomId(rid);
+  const handleMarkRoomRead = useCallback(
+    (roomId: string) => {
+      if (!client) return;
+      const room = client.getRoom(roomId);
+      if (!room) return;
+      const events = room.getLiveTimeline().getEvents();
+      const lastEv = events.length > 0 ? events[events.length - 1] : null;
+      if (lastEv && lastEv.getId() && !lastEv.getId()!.startsWith('~')) {
+        void client.sendReadReceipt(lastEv).catch(() => {});
+      }
+      const markedEv =
+        room.getAccountData('m.marked_unread') ??
+        room.getAccountData('com.famedly.marked_unread');
+      if ((markedEv?.getContent() as { unread?: unknown } | undefined)?.unread === true) {
+        void client
+          .setRoomAccountData(roomId, 'm.marked_unread', { unread: false })
+          .catch(() => {});
+      }
+      roomsState.refresh();
+    },
+    [client, roomsState],
+  );
+
+  const handleMarkRoomUnread = useCallback(
+    (roomId: string) => {
+      if (!client) return;
+      void client
+        .setRoomAccountData(roomId, 'm.marked_unread', { unread: true })
+        .catch(() => {});
+      roomsState.refresh();
+    },
+    [client, roomsState],
+  );
+
+  const handleRequestLeaveRoom = useCallback((roomId: string) => {
+    setLeaveError(null);
+    setLeaveTargetRoomId(roomId);
   }, []);
+
+  const handleConfirmLeaveRoom = useCallback(async () => {
+    if (!client || !leaveTargetRoomId) return;
+    const rid = leaveTargetRoomId;
+    setLeaveError(null);
+    try {
+      await client.leave(rid);
+      await client.forget(rid).catch(() => {});
+      setChatPrefs((prev) => {
+        if (!isRoomPinned(prev, rid)) return prev;
+        const next = togglePinnedRoom(prev, rid);
+        saveChatPrefs(next);
+        return next;
+      });
+      setActiveRoomId((curr) => (curr === rid ? null : curr));
+      setLeaveTargetRoomId(null);
+      roomsState.refresh();
+    } catch (err) {
+      setLeaveError(
+        err instanceof Error ? err.message : 'Не удалось выйти из чата',
+      );
+    }
+  }, [client, leaveTargetRoomId, roomsState]);
+
+  const handleSelectRoom = useCallback(
+    (rid: string) => {
+      setSettingsOpen(false);
+      setActiveRoomId(rid);
+      if (client) {
+        const r = client.getRoom(rid);
+        const markedEv =
+          r?.getAccountData('m.marked_unread') ??
+          r?.getAccountData('com.famedly.marked_unread');
+        if ((markedEv?.getContent() as { unread?: unknown } | undefined)?.unread === true) {
+          void client
+            .setRoomAccountData(rid, 'm.marked_unread', { unread: false })
+            .catch(() => {});
+        }
+      }
+    },
+    [client],
+  );
 
   const handleOpenNewDirectChat = useCallback(() => {
     setNewChatInitialTab('direct');
@@ -643,6 +713,70 @@ export function App() {
     if (!activeRoomId) return;
     handleToggleMute(activeRoomId);
   }, [activeRoomId, handleToggleMute]);
+
+  // Global keyboard shortcuts (Ctrl+K, Alt+ArrowUp/Down, Esc)
+  useEffect(() => {
+    if (screen !== 'workspace') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        const searchInput = document.getElementById('chat-list-search');
+        searchInput?.focus();
+        return;
+      }
+
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        const ordered = sortChatsWithPrefs(
+          roomsState.savedRoom,
+          roomsState.chats,
+          chatPrefs,
+        );
+        if (ordered.length === 0) return;
+        e.preventDefault();
+        const idx = ordered.findIndex((c) => c.roomId === activeRoomId);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx =
+          idx === -1
+            ? delta > 0
+              ? 0
+              : ordered.length - 1
+            : (idx + delta + ordered.length) % ordered.length;
+        const target = ordered[nextIdx];
+        if (target) {
+          handleSelectRoom(target.roomId);
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) {
+          return;
+        }
+        const activeEl = document.activeElement;
+        if (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement) {
+          if (activeEl.id === 'chat-list-search' || activeEl.value.length > 0) {
+            return;
+          }
+        }
+        if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (activeRoomId) {
+          setActiveRoomId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    screen,
+    roomsState.savedRoom,
+    roomsState.chats,
+    chatPrefs,
+    activeRoomId,
+    settingsOpen,
+    handleSelectRoom,
+  ]);
 
   const handleLogin = useCallback(
     async (username: string, password: string) => {
@@ -795,6 +929,7 @@ export function App() {
   return (
     <AppShell
       variant="workspace"
+      unreadCount={roomsState.totalUnread}
       topBanner={
         showCallMiniBar && calls.activeCall ? (
           <CallMiniBar
@@ -817,9 +952,6 @@ export function App() {
       >
         <ChatList
           client={client}
-          myUserId={client.getUserId() ?? ''}
-          myDisplayName={myDisplayName || 'Gaziva'}
-          myAvatarMxc={myAvatarMxc}
           savedRoom={roomsState.savedRoom}
           chats={roomsState.chats}
           invites={roomsState.invites}
@@ -842,6 +974,9 @@ export function App() {
           onTogglePin={handleTogglePin}
           onToggleMute={handleToggleMute}
           onSetRoomMute={handleSetRoomMute}
+          onMarkRead={handleMarkRoomRead}
+          onMarkUnread={handleMarkRoomUnread}
+          onRequestLeave={handleRequestLeaveRoom}
           onOpenSettings={handleOpenSettings}
         />
         <SidebarResizeHandle
@@ -882,10 +1017,7 @@ export function App() {
             room={activeRoom}
             chatMeta={activeChatMeta}
             partnerUserId={activeChatMeta?.partnerUserId ?? null}
-            isMuted={
-              isRoomMutedNow(notifPrefs, activeRoom.roomId) ||
-              isRoomMuted(chatPrefs, activeRoom.roomId)
-            }
+            isMuted={isRoomMutedNow(notifPrefs, activeRoom.roomId)}
             updateAvailable={pwaUpdate.needRefresh}
             onApplyUpdate={pwaUpdate.updateNow}
             onDismissUpdate={pwaUpdate.dismiss}
@@ -893,6 +1025,7 @@ export function App() {
             onSetRoomMute={(until) =>
               handleSetRoomMute(activeRoom.roomId, until)
             }
+            onRequestLeave={() => handleRequestLeaveRoom(activeRoom.roomId)}
             onMemberInvited={roomsState.refresh}
             onBack={handleBackToChatList}
             onStartCall={(rid, partnerId) => void calls.startCall(rid, partnerId)}
@@ -983,6 +1116,36 @@ export function App() {
           avatarMxc: myAvatarMxc,
         }}
       />
+
+      {(() => {
+        const target = leaveTargetRoomId
+          ? roomsState.chats.find((c) => c.roomId === leaveTargetRoomId) ?? null
+          : null;
+        const isDirect = target ? target.isDirect : true;
+        return (
+          <ConfirmDialog
+            open={Boolean(leaveTargetRoomId)}
+            title={
+              isDirect
+                ? 'Удалить чат?'
+                : `Покинуть группу «${target?.name ?? 'Группа'}»?`
+            }
+            message={
+              isDirect
+                ? 'Чат исчезнет из списка на всех ваших устройствах. Собеседник увидит, что вы вышли.'
+                : 'Вы перестанете получать сообщения из этой группы.'
+            }
+            confirmLabel={isDirect ? 'Удалить' : 'Покинуть'}
+            danger
+            errorText={leaveError}
+            onConfirm={handleConfirmLeaveRoom}
+            onClose={() => {
+              setLeaveError(null);
+              setLeaveTargetRoomId(null);
+            }}
+          />
+        );
+      })()}
     </AppShell>
   );
 }

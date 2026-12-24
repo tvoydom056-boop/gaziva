@@ -1056,6 +1056,39 @@ export function SettingsPage({
             </div>
           )}
         </section>
+
+        {/* Горячие клавиши */}
+        <section
+          aria-labelledby="settings-shortcuts-heading"
+          className="p-4 rounded-2xl bg-surface border border-border-default space-y-2.5"
+        >
+          <h2
+            id="settings-shortcuts-heading"
+            className="text-[14px] font-semibold text-text-primary"
+          >
+            Горячие клавиши
+          </h2>
+          <dl className="divide-y divide-border-subtle text-[13px]">
+            {[
+              { keys: 'Ctrl + K', label: 'Поиск по списку чатов' },
+              { keys: 'Ctrl + F', label: 'Поиск внутри открытого чата' },
+              { keys: 'Alt + ↑ / ↓', label: 'Предыдущий / следующий чат' },
+              { keys: 'Esc', label: 'Закрыть меню, поиск или чат' },
+              { keys: '↑', label: 'Изменить последнее сообщение' },
+              { keys: 'Shift + Enter', label: 'Новая строка' },
+            ].map((item) => (
+              <div
+                key={item.keys}
+                className="py-2 flex items-center justify-between gap-3"
+              >
+                <dt className="text-text-secondary">{item.label}</dt>
+                <dd className="shrink-0 px-2 py-0.5 rounded-md bg-surface-elevated border border-border-default font-mono text-[11.5px] text-text-primary">
+                  {item.keys}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       </div>
 
       <RecoveryKeyDialog

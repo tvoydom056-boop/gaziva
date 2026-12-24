@@ -141,23 +141,22 @@ export function filterChatsByFolder(
     case 'groups':
       return items.filter((item) => !item.isDirect && !item.isSaved);
     case 'unread':
-      return items.filter((item) => item.unreadCount > 0);
+      return items.filter((item) => item.unreadCount > 0 || Boolean(item.markedUnread));
   }
 }
 
 export function computeFolderBadges(
   items: readonly ChatListItem[],
-  prefs: ChatPrefs,
+  isMuted: (roomId: string) => boolean,
 ): FolderBadgesMap {
-  const mutedSet = new Set(prefs.mutedRoomIds);
-
   const computeFor = (subset: readonly ChatListItem[]): FolderBadgeInfo => {
     let count = 0;
     let hasUnmutedUnread = false;
     for (const item of subset) {
-      if (item.unreadCount > 0) {
-        count += item.unreadCount;
-        if (!mutedSet.has(item.roomId)) {
+      const isUnread = item.unreadCount > 0 || Boolean(item.markedUnread);
+      if (isUnread) {
+        count += item.unreadCount > 0 ? item.unreadCount : 1;
+        if (!isMuted(item.roomId)) {
           hasUnmutedUnread = true;
         }
       }

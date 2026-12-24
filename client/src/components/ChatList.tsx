@@ -10,20 +10,29 @@ import {
   type ChatFolder,
   type ChatPrefs,
 } from '../lib/chatPrefs';
+import { DRAFT_CHANGED_EVENT, loadDraft } from '../lib/draft';
 import { formatDateLabel, formatMessageTime } from '../lib/groupByDate';
 import {
   formatMuteRemaining,
+  isRoomMutedNow,
   MUTE_FOREVER,
   type NotificationPrefs,
 } from '../lib/notificationPrefs';
 import type { ChatListItem, InviteListItem } from '../matrix/rooms';
 import { Avatar } from './Avatar';
+import {
+  BellIcon,
+  BellOffIcon,
+  ClockIcon,
+  LogOutIcon,
+  MarkReadIcon,
+  MarkUnreadIcon,
+  PinIcon,
+  TrashIcon,
+} from './icons';
 
 interface ChatListProps {
   client?: MatrixClient | null;
-  myUserId: string;
-  myDisplayName: string;
-  myAvatarMxc?: string | null;
   savedRoom: ChatListItem | null;
   chats: ChatListItem[];
   invites: InviteListItem[];
@@ -41,6 +50,9 @@ interface ChatListProps {
   onTogglePin?: (roomId: string) => void;
   onToggleMute?: (roomId: string) => void;
   onSetRoomMute?: (roomId: string, muteUntil: number | null) => void;
+  onMarkRead?: (roomId: string) => void;
+  onMarkUnread?: (roomId: string) => void;
+  onRequestLeave?: (roomId: string) => void;
   /** Backwards-compatible fallback if drawer is not provided */
   onOpenSettings?: () => void;
   /** Компактный режим (только аватарки) при сужении сайдбара на десктопе */
@@ -124,16 +136,16 @@ function OutgoingPreviewCheck({
   if (status === 'sending') {
     return (
       <span
-        className="shrink-0 text-[11px] leading-none text-text-muted"
+        className={`shrink-0 ${isActive ? 'text-[#c8dff5]' : 'text-text-muted'}`}
         aria-label="Отправляется"
       >
-        ⏱
+        <ClockIcon className="w-3 h-3" />
       </span>
     );
   }
   return (
     <span
-      className="shrink-0 text-[11px] leading-none text-danger-text font-semibold"
+      className="shrink-0 w-3.5 h-3.5 rounded-full bg-danger-solid text-white text-[10px] leading-none font-bold inline-flex items-center justify-center"
       aria-label="Ошибка отправки"
     >
       !
@@ -144,6 +156,7 @@ function OutgoingPreviewCheck({
 interface ChatListItemRowProps {
   client?: MatrixClient | null;
   item: ChatListItem;
+  draftText: string;
   isActive: boolean;
   isPinned: boolean;
   isMuted: boolean;
@@ -155,12 +168,16 @@ interface ChatListItemRowProps {
   onTogglePin?: (roomId: string) => void;
   onToggleMute?: (roomId: string) => void;
   onSetRoomMute?: (roomId: string, muteUntil: number | null) => void;
+  onMarkRead?: (roomId: string) => void;
+  onMarkUnread?: (roomId: string) => void;
+  onRequestLeave?: (roomId: string) => void;
   compact?: boolean;
 }
 
 const ChatListItemRow = memo(function ChatListItemRow({
   client,
   item,
+  draftText,
   isActive,
   isPinned,
   isMuted,
@@ -172,10 +189,28 @@ const ChatListItemRow = memo(function ChatListItemRow({
   onTogglePin,
   onToggleMute,
   onSetRoomMute,
+  onMarkRead,
+  onMarkUnread,
+  onRequestLeave,
   compact = false,
 }: ChatListItemRowProps) {
   const longPressRef = useRef<number | null>(null);
-  const canCustomize = !item.isSaved && Boolean(onTogglePin || onToggleMute || onSetRoomMute);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const [openMenuUpward, setOpenMenuUpward] = useState(false);
+  const canCustomize =
+    !item.isSaved &&
+    Boolean(onTogglePin || onToggleMute || onSetRoomMute || onMarkRead || onMarkUnread || onRequestLeave);
+  const isUnread = item.unreadCount > 0 || Boolean(item.markedUnread);
+  const mentionCount = item.mentionCount ?? 0;
+
+  useEffect(() => {
+    if (!menuOpen || !rowRef.current || typeof window === 'undefined') {
+      setOpenMenuUpward(false);
+      return;
+    }
+    const rect = rowRef.current.getBoundingClientRect();
+    setOpenMenuUpward(rect.bottom + 320 > window.innerHeight);
+  }, [menuOpen]);
 
   if (compact) {
     return (
@@ -243,6 +278,7 @@ const ChatListItemRow = memo(function ChatListItemRow({
 
   return (
     <div
+      ref={rowRef}
       className="relative"
       onContextMenu={(e) => {
         if (!canCustomize) return;
@@ -380,7 +416,7 @@ const ChatListItemRow = memo(function ChatListItemRow({
             </div>
           </div>
 
-          {/* Row 2: preview + pin + unread badge */}
+          {/* Row 2: preview + pin + @ + unread badge */}
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <p
               className={`min-w-0 text-[13px] leading-[18px] truncate ${
@@ -395,29 +431,54 @@ const ChatListItemRow = memo(function ChatListItemRow({
                       : 'text-text-secondary'
               }`}
             >
-              {isRinging ? '📞 Звонит…' : item.lastMessagePreview || 'Нет сообщений'}
+              {isRinging ? (
+                'Звонит…'
+              ) : item.isTyping ? (
+                item.lastMessagePreview || 'печатает…'
+              ) : !isActive && draftText ? (
+                <>
+                  <span className="text-danger-text font-medium">Черновик: </span>
+                  {draftText.replace(/\s+/g, ' ').trim()}
+                </>
+              ) : item.lastMessageSender ? (
+                <>
+                  <span className={isActive ? 'text-white font-medium' : 'text-text-primary'}>
+                    {item.lastMessageSender}:{' '}
+                  </span>
+                  {item.lastMessagePreview || 'Нет сообщений'}
+                </>
+              ) : (
+                item.lastMessagePreview || 'Нет сообщений'
+              )}
             </p>
 
             <div className="shrink-0 flex items-center gap-1.5">
               {isPinned && !item.isSaved && (
-                <svg
-                  className={`w-3.5 h-3.5 ${
-                    isActive ? 'text-[#c8dff5]' : 'text-text-muted'
-                  }`}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+                <span
                   aria-label="Закреплённый чат"
                   data-testid={`pinned-icon-${item.roomId}`}
                 >
-                  <path d="M12 17v5" />
-                  <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h1V3H7v2h1a1 1 0 0 1 1 1z" />
-                </svg>
+                  <PinIcon
+                    className={`w-3.5 h-3.5 ${
+                      isActive ? 'text-[#c8dff5]' : 'text-text-muted'
+                    }`}
+                  />
+                </span>
               )}
-              {item.unreadCount > 0 && (
+              {mentionCount > 0 && (
+                <span
+                  data-testid={`mention-badge-${item.roomId}`}
+                  aria-label={`Упоминаний: ${mentionCount}`}
+                  className={`w-5 h-5 rounded-full text-[12px] leading-5 font-bold text-center ${
+                    isActive
+                      ? 'bg-white text-bubble-out'
+                      : 'bg-accent-solid text-white'
+                  }`}
+                >
+                  @
+                </span>
+              )}
+              {item.unreadCount > 0 ? (
                 <span
                   data-testid={`unread-badge-${item.roomId}`}
                   className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] leading-5 font-semibold tabular-nums text-center ${
@@ -430,7 +491,19 @@ const ChatListItemRow = memo(function ChatListItemRow({
                 >
                   {item.unreadCount > 99 ? '99+' : item.unreadCount}
                 </span>
-              )}
+              ) : item.markedUnread ? (
+                <span
+                  data-testid={`marked-unread-dot-${item.roomId}`}
+                  aria-label="Помечено как непрочитанное"
+                  className={`w-3 h-3 rounded-full ${
+                    isActive
+                      ? 'bg-white'
+                      : isMuted
+                        ? 'bg-[#5b6978]'
+                        : 'bg-accent-solid'
+                  }`}
+                />
+              ) : null}
             </div>
           </div>
         </div>
@@ -441,7 +514,9 @@ const ChatListItemRow = memo(function ChatListItemRow({
         <div
           role="menu"
           data-testid={`chat-context-menu-${item.roomId}`}
-          className="absolute right-2 top-[60px] z-30 w-[200px] rounded-2xl bg-surface-elevated border border-border-strong shadow-[0_12px_32px_rgba(0,0,0,0.65)] p-1.5 space-y-0.5 animate-pop-in"
+          className={`absolute right-2 ${
+            openMenuUpward ? 'bottom-[60px]' : 'top-[60px]'
+          } z-30 w-[228px] rounded-2xl bg-surface-elevated border border-border-strong shadow-[0_12px_32px_rgba(0,0,0,0.65)] p-1.5 space-y-0.5 animate-pop-in`}
           onClick={(e) => e.stopPropagation()}
         >
           {onTogglePin && (
@@ -452,10 +527,34 @@ const ChatListItemRow = memo(function ChatListItemRow({
                 onTogglePin(item.roomId);
                 onOpenMenu(null);
               }}
-              className="w-full min-h-11 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+              className="w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
             >
-              <span aria-hidden="true">📌</span>
+              <PinIcon className="w-4 h-4 text-text-secondary shrink-0" />
               <span>{isPinned ? 'Открепить' : 'Закрепить'}</span>
+            </button>
+          )}
+          {(isUnread ? onMarkRead : onMarkUnread) && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                if (isUnread) {
+                  onMarkRead?.(item.roomId);
+                } else {
+                  onMarkUnread?.(item.roomId);
+                }
+                onOpenMenu(null);
+              }}
+              className="w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+            >
+              {isUnread ? (
+                <MarkReadIcon className="w-4 h-4 text-text-secondary shrink-0" />
+              ) : (
+                <MarkUnreadIcon className="w-4 h-4 text-text-secondary shrink-0" />
+              )}
+              <span>
+                {isUnread ? 'Пометить прочитанным' : 'Пометить непрочитанным'}
+              </span>
             </button>
           )}
           {onSetRoomMute ? (
@@ -467,9 +566,9 @@ const ChatListItemRow = memo(function ChatListItemRow({
                   onSetRoomMute(item.roomId, null);
                   onOpenMenu(null);
                 }}
-                className="w-full min-h-11 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+                className="w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
               >
-                <span aria-hidden="true">🔔</span>
+                <BellIcon className="w-4 h-4 text-text-secondary shrink-0" />
                 <span>Включить звук</span>
               </button>
             ) : (
@@ -496,7 +595,7 @@ const ChatListItemRow = memo(function ChatListItemRow({
                     }}
                     className="w-full min-h-9 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
                   >
-                    <span aria-hidden="true">🔇</span>
+                    <BellOffIcon className="w-4 h-4 text-text-secondary shrink-0" />
                     <span>{opt.label}</span>
                   </button>
                 ))}
@@ -511,12 +610,36 @@ const ChatListItemRow = memo(function ChatListItemRow({
                   onToggleMute(item.roomId);
                   onOpenMenu(null);
                 }}
-                className="w-full min-h-11 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+                className="w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
               >
-                <span aria-hidden="true">{isMuted ? '🔔' : '🔇'}</span>
+                {isMuted ? (
+                  <BellIcon className="w-4 h-4 text-text-secondary shrink-0" />
+                ) : (
+                  <BellOffIcon className="w-4 h-4 text-text-secondary shrink-0" />
+                )}
                 <span>{isMuted ? 'Включить звук' : 'Выключить звук'}</span>
               </button>
             )
+          )}
+          {onRequestLeave && (
+            <div className="pt-1 border-t border-border-subtle">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onRequestLeave(item.roomId);
+                  onOpenMenu(null);
+                }}
+                className="w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-danger-text hover:bg-danger-bg transition-colors cursor-pointer"
+              >
+                {item.isDirect ? (
+                  <TrashIcon className="w-4 h-4 shrink-0" />
+                ) : (
+                  <LogOutIcon className="w-4 h-4 shrink-0" />
+                )}
+                <span>{item.isDirect ? 'Удалить чат' : 'Покинуть группу'}</span>
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -543,6 +666,9 @@ export function ChatList({
   onTogglePin,
   onToggleMute,
   onSetRoomMute,
+  onMarkRead,
+  onMarkUnread,
+  onRequestLeave,
   onOpenSettings,
   compact = false,
 }: ChatListProps) {
@@ -550,6 +676,17 @@ export function ChatList({
   const [activeFolder, setActiveFolder] = useState<ChatFolder>('all');
   const [busyInviteId, setBusyInviteId] = useState<string | null>(null);
   const [openMenuRoomId, setOpenMenuRoomId] = useState<string | null>(null);
+  const [draftVersion, setDraftVersion] = useState(0);
+
+  useEffect(() => {
+    const onDraftChanged = () => setDraftVersion((v) => v + 1);
+    window.addEventListener(DRAFT_CHANGED_EVENT, onDraftChanged);
+    window.addEventListener('storage', onDraftChanged);
+    return () => {
+      window.removeEventListener(DRAFT_CHANGED_EVENT, onDraftChanged);
+      window.removeEventListener('storage', onDraftChanged);
+    };
+  }, []);
 
   useEffect(() => {
     if (!openMenuRoomId) return;
@@ -570,9 +707,15 @@ export function ChatList({
     [savedRoom, chats, chatPrefs],
   );
 
+  const checkMuted = useMemo(
+    () => (roomId: string) =>
+      notifPrefs ? isRoomMutedNow(notifPrefs, roomId) : isRoomMuted(chatPrefs, roomId),
+    [notifPrefs, chatPrefs],
+  );
+
   const folderBadges = useMemo(
-    () => computeFolderBadges(sortedAll, chatPrefs),
-    [sortedAll, chatPrefs],
+    () => computeFolderBadges(sortedAll, checkMuted),
+    [sortedAll, checkMuted],
   );
 
   const normalizedSearch = search.trim().toLowerCase();
@@ -586,6 +729,16 @@ export function ChatList({
         chat.lastMessagePreview.toLowerCase().includes(normalizedSearch),
     );
   }, [sortedAll, activeFolder, normalizedSearch]);
+
+  const draftsByRoom = useMemo(() => {
+    void draftVersion;
+    const map: Record<string, string> = {};
+    for (const item of visibleItems) {
+      const text = loadDraft(item.roomId);
+      if (text.trim()) map[item.roomId] = text;
+    }
+    return map;
+  }, [visibleItems, draftVersion]);
 
   const handleAccept = async (roomId: string) => {
     setBusyInviteId(roomId);
@@ -654,6 +807,7 @@ export function ChatList({
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
               <input
+                id="chat-list-search"
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -818,12 +972,13 @@ export function ChatList({
           {visibleItems.map((item) => {
             const muteUntil = notifPrefs?.rooms[item.roomId]?.muteUntil;
             const remaining = formatMuteRemaining(muteUntil);
-            const muted = remaining !== null || isRoomMuted(chatPrefs, item.roomId);
+            const muted = checkMuted(item.roomId);
             return (
               <ChatListItemRow
                 key={item.roomId}
                 client={client}
                 item={item}
+                draftText={draftsByRoom[item.roomId] ?? ''}
                 isActive={item.roomId === activeRoomId}
                 isPinned={isRoomPinned(chatPrefs, item.roomId)}
                 isMuted={muted}
@@ -835,6 +990,9 @@ export function ChatList({
                 onTogglePin={onTogglePin}
                 onToggleMute={onToggleMute}
                 onSetRoomMute={onSetRoomMute}
+                onMarkRead={onMarkRead}
+                onMarkUnread={onMarkUnread}
+                onRequestLeave={onRequestLeave}
                 compact={compact}
               />
             );

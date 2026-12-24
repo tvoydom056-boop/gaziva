@@ -9,8 +9,10 @@ import {
 import { KnownMembership, type MatrixClient, type Room } from 'matrix-js-sdk';
 import { ChatHeader, type GroupMemberEntry } from '../components/ChatHeader';
 import { ChatCallBanner } from '../components/call/ChatCallBanner';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ConnectionBanner } from '../components/ConnectionBanner';
 import { ForwardModal } from '../components/ForwardModal';
+import { CloseIcon } from '../components/icons';
 import { IdentityWarning } from '../components/IdentityWarning';
 import type { LightboxImageData } from '../components/Lightbox';
 import { MessageInput } from '../components/MessageInput';
@@ -23,6 +25,7 @@ import { usePartner } from '../hooks/usePartner';
 import { useTimeline } from '../hooks/useTimeline';
 import { useTyping } from '../hooks/useTyping';
 import { useVisualViewport } from '../hooks/useVisualViewport';
+import { formatTypingLabel, pluralRu } from '../lib/plural';
 import {
   findMatchingMessageIds,
   type TimelineMessage,
@@ -45,9 +48,9 @@ interface ChatPageProps {
   onDismissUpdate: () => void;
   onToggleMute?: () => void;
   onSetRoomMute?: (muteUntil: number | null) => void;
+  onRequestLeave?: () => void;
   onMemberInvited?: () => void;
   onBack?: () => void;
-  onOpenSettings?: () => void;
   onStartCall?: (roomId: string, partnerUserId: string) => void;
   onExpandCall?: () => void;
   onAcceptCall?: () => void;
@@ -70,9 +73,9 @@ export function ChatPage({
   onDismissUpdate,
   onToggleMute,
   onSetRoomMute,
+  onRequestLeave,
   onMemberInvited,
   onBack,
-  onOpenSettings,
   onStartCall,
   onExpandCall,
   onAcceptCall,
@@ -93,10 +96,11 @@ export function ChatPage({
     room,
     !isSaved && !isGroup ? partnerUserId : null,
   );
-  const { isPartnerTyping, notifyTyping, stopTyping } = useTyping(
+  const { isPartnerTyping, typingUserIds, notifyTyping, stopTyping } = useTyping(
     client,
     room,
     !isSaved && !isGroup ? partnerUserId : null,
+    !isSaved,
   );
 
   const {
@@ -141,6 +145,7 @@ export function ChatPage({
   const [forwardTargets, setForwardTargets] = useState<TimelineMessage[] | null>(
     null,
   );
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[] | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState(0);
   const [jumpMessageId, setJumpMessageId] = useState<string | null>(null);
 
@@ -163,12 +168,48 @@ export function ChatPage({
     setLightboxImage(null);
     setSelectedIds(new Set());
     setForwardTargets(null);
+    setPendingDeleteIds(null);
     setPinnedIndex(0);
     setJumpMessageId(null);
     if (typeof window !== 'undefined' && window.innerWidth < 1200) {
       setChatInfoOpen(false);
     }
   }, [room.roomId]);
+
+  // Ctrl/Cmd+F opens in-chat search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Anchor for "Непрочитанные сообщения" separator captured when entering the room
+  const firstUnreadAnchor = useMemo(() => {
+    const myId = client.getUserId();
+    if (!myId || isSaved || typeof room.getEventReadUpTo !== 'function') return null;
+    try {
+      return room.getEventReadUpTo(myId) ?? null;
+    } catch {
+      return null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.roomId]);
+
+  const firstUnreadId = useMemo(() => {
+    if (!firstUnreadAnchor || messages.length === 0) return null;
+    const anchorIdx = messages.findIndex((m) => m.id === firstUnreadAnchor);
+    if (anchorIdx === -1) return null;
+    for (let i = anchorIdx + 1; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (m && !m.isOwn && !m.isDeleted) return m.id;
+    }
+    return null;
+  }, [firstUnreadAnchor, messages]);
 
   const pinnedMessages = useMemo(() => {
     if (pinnedEventIds.length === 0) return [];
@@ -295,15 +336,14 @@ export function ChatPage({
     setSelectedIds(new Set());
   }, [messages, selectedIds]);
 
-  const handleBulkDelete = useCallback(async () => {
-    const ownSelected = messages.filter(
-      (m) => selectedIds.has(m.id) && m.isOwn && !m.isDeleted,
-    );
-    setSelectedIds(new Set());
-    for (const m of ownSelected) {
-      await deleteMessage(m.id).catch(() => {});
+  const handleBulkDelete = useCallback(() => {
+    const ownIds = messages
+      .filter((m) => selectedIds.has(m.id) && m.isOwn && !m.isDeleted)
+      .map((m) => m.id);
+    if (ownIds.length > 0) {
+      setPendingDeleteIds(ownIds);
     }
-  }, [messages, selectedIds, deleteMessage]);
+  }, [messages, selectedIds]);
 
   const handleBulkForward = useCallback(() => {
     const selected = messages.filter((m) => selectedIds.has(m.id));
@@ -317,12 +357,19 @@ export function ChatPage({
     setEditingMessage(msg);
   }, []);
 
-  const handleDeleteMessage = useCallback(
-    (msg: TimelineMessage) => {
-      void deleteMessage(msg.id);
-    },
-    [deleteMessage],
-  );
+  const handleDeleteMessage = useCallback((msg: TimelineMessage) => {
+    setPendingDeleteIds([msg.id]);
+  }, []);
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!pendingDeleteIds || pendingDeleteIds.length === 0) return;
+    const ids = pendingDeleteIds;
+    setPendingDeleteIds(null);
+    setSelectedIds(new Set());
+    for (const id of ids) {
+      await deleteMessage(id).catch(() => {});
+    }
+  }, [pendingDeleteIds, deleteMessage]);
 
   const handleToggleReaction = useCallback(
     (eventId: string, emoji: string) => {
@@ -355,11 +402,27 @@ export function ChatPage({
       ? chatMeta?.name || room.name || 'Группа'
       : partner.displayName;
 
+  const typingNames = useMemo(() => {
+    if (typingUserIds.length === 0) return [];
+    const byId = new Map(groupMembers.map((m) => [m.userId, m.displayName]));
+    return typingUserIds.map((id) => {
+      const full = byId.get(id) ?? id.replace(/^@/, '').split(':')[0] ?? id;
+      const spaceIdx = full.indexOf(' ');
+      return spaceIdx > 0 ? full.slice(0, spaceIdx) : full;
+    });
+  }, [typingUserIds, groupMembers]);
+
+  const isSomeoneTyping = !isSaved && isPartnerTyping;
   const headerStatus = isSaved
     ? 'личные заметки · E2EE'
-    : isGroup
-      ? `${Math.max(1, groupMembers.length)} участн.`
-      : partner.statusText;
+    : isSomeoneTyping
+      ? formatTypingLabel(typingNames, !isGroup)
+      : isGroup
+        ? (() => {
+            const count = Math.max(1, groupMembers.length);
+            return `${count} ${pluralRu(count, ['участник', 'участника', 'участников'])}`;
+          })()
+        : partner.statusText;
 
   const needsIdentityApproval =
     !isSaved && !isGroup && partner.identity.needsApproval;
@@ -376,14 +439,16 @@ export function ChatPage({
           partnerAvatarMxc={chatMeta?.avatarMxc}
           isSaved={isSaved}
           isGroup={isGroup}
-          groupMembers={groupMembers}
           isOnline={!isSaved && !isGroup && partner.isOnline}
+          isTyping={isSomeoneTyping}
+          isMuted={isMuted}
           statusText={headerStatus}
           isEncrypted={chatMeta?.isEncrypted ?? true}
           showBackButton={Boolean(onBack)}
           onBack={onBack}
-          onOpenSettings={onOpenSettings}
           onOpenChatInfo={() => setChatInfoOpen((v) => !v)}
+          onToggleMute={!isSaved ? onToggleMute : undefined}
+          onRequestLeave={!isSaved ? onRequestLeave : undefined}
           chatInfoOpen={chatInfoOpen}
           onStartCall={
             !isSaved && !isGroup && partnerUserId
@@ -474,7 +539,7 @@ export function ChatPage({
               title="Открепить"
               className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
             >
-              ✕
+              <CloseIcon className="w-4 h-4" />
             </button>
           </div>
         )}
@@ -501,8 +566,9 @@ export function ChatPage({
           senderAvatarsById={senderAvatarsById}
           hasMoreHistory={hasMoreHistory}
           isLoadingHistory={isLoadingHistory}
-          isPartnerTyping={!isSaved && isPartnerTyping}
+          isPartnerTyping={isSomeoneTyping}
           unreadCount={unreadCount}
+          firstUnreadId={firstUnreadId}
           searchQuery={searchOpen ? searchQuery : ''}
           activeSearchMessageId={activeSearchMessageId}
           jumpToMessageId={jumpMessageId}
@@ -538,45 +604,47 @@ export function ChatPage({
         {selectionMode ? (
           <div
             data-testid="multi-select-bar"
-            className="shrink-0 bg-sidebar border-t border-border-subtle px-3 py-2.5 pb-safe flex items-center justify-between gap-2 animate-pop-in"
+            className="shrink-0 bg-sidebar border-t border-border-subtle px-3 py-2.5 pb-safe animate-pop-in"
           >
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedIds(new Set())}
-                aria-label="Отменить выбор"
-                className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
-              >
-                ✕
-              </button>
-              <span className="text-[14px] font-semibold text-text-primary">
-                Выбрано: {selectedIds.size}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleBulkCopy}
-                className="h-9 px-3 rounded-xl bg-surface-elevated hover:bg-canvas border border-border-default text-[13px] font-medium text-text-primary cursor-pointer"
-              >
-                Копировать
-              </button>
-              <button
-                type="button"
-                onClick={handleBulkForward}
-                className="h-9 px-3 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[13px] font-semibold cursor-pointer"
-              >
-                Переслать
-              </button>
-              {messages.some((m) => selectedIds.has(m.id) && m.isOwn) && (
+            <div className="mx-auto w-full max-w-[860px] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void handleBulkDelete()}
-                  className="h-9 px-3 rounded-xl bg-danger-bg border border-danger-border text-danger-text hover:bg-danger-solid hover:text-white text-[13px] font-semibold cursor-pointer"
+                  onClick={() => setSelectedIds(new Set())}
+                  aria-label="Отменить выбор"
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
                 >
-                  Удалить
+                  <CloseIcon className="w-4 h-4" />
                 </button>
-              )}
+                <span className="text-[14px] font-semibold text-text-primary">
+                  Выбрано: {selectedIds.size}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleBulkCopy}
+                  className="h-9 px-3 rounded-xl bg-surface-elevated hover:bg-canvas border border-border-default text-[13px] font-medium text-text-primary cursor-pointer"
+                >
+                  Копировать
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBulkForward}
+                  className="h-9 px-3 rounded-xl bg-accent-solid hover:bg-accent-hover text-white text-[13px] font-semibold cursor-pointer"
+                >
+                  Переслать
+                </button>
+                {messages.some((m) => selectedIds.has(m.id) && m.isOwn) && (
+                  <button
+                    type="button"
+                    onClick={handleBulkDelete}
+                    className="h-9 px-3 rounded-xl bg-danger-bg border border-danger-border text-danger-text hover:bg-danger-solid hover:text-white text-[13px] font-semibold cursor-pointer"
+                  >
+                    Удалить
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         ) : (
@@ -630,6 +698,7 @@ export function ChatPage({
             onOpenSearch={() => setSearchOpen(true)}
             onToggleMute={() => onToggleMute?.()}
             onSetRoomMute={onSetRoomMute}
+            onRequestLeave={!isSaved ? onRequestLeave : undefined}
             onOpenLightbox={setLightboxImage}
             onMemberInvited={onMemberInvited}
           />
@@ -663,6 +732,23 @@ export function ChatPage({
           setSelectedIds(new Set());
         }}
         onClose={() => setForwardTargets(null)}
+      />
+      <ConfirmDialog
+        open={Boolean(pendingDeleteIds && pendingDeleteIds.length > 0)}
+        title={
+          pendingDeleteIds && pendingDeleteIds.length > 1
+            ? `Удалить ${pendingDeleteIds.length} ${pluralRu(pendingDeleteIds.length, ['сообщение', 'сообщения', 'сообщений'])}?`
+            : 'Удалить сообщение?'
+        }
+        message={
+          pendingDeleteIds && pendingDeleteIds.length > 1
+            ? 'Выбранные сообщения будут удалены у всех участников чата.'
+            : 'Сообщение будет удалено у всех участников чата.'
+        }
+        confirmLabel="Удалить"
+        danger
+        onConfirm={handleConfirmDelete}
+        onClose={() => setPendingDeleteIds(null)}
       />
     </div>
   );

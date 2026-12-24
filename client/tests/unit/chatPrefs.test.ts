@@ -119,22 +119,17 @@ describe('chatPrefs (folders, badges, Pin & Mute, sorting)', () => {
 
   it('computes folder badges and marks allMuted when every unread chat in folder is muted', () => {
     const all = [saved, dmOldPinned, dmNew, groupMuted];
-    const prefs = {
-      pinnedRoomIds: [],
-      mutedRoomIds: ['!grp-1'],
-    };
+    const mutedOne = new Set(['!grp-1']);
 
-    const badges = computeFolderBadges(all, prefs);
+    const badges = computeFolderBadges(all, (id) => mutedOne.has(id));
     expect(badges.all).toEqual({ count: 7, allMuted: false });
     expect(badges.direct).toEqual({ count: 3, allMuted: false });
     expect(badges.groups).toEqual({ count: 4, allMuted: true });
     expect(badges.unread).toEqual({ count: 7, allMuted: false });
 
     // If all unread chats are muted, allMuted becomes true everywhere
-    const allMutedBadges = computeFolderBadges(all, {
-      pinnedRoomIds: [],
-      mutedRoomIds: ['!grp-1', '!dm-old'],
-    });
+    const mutedAll = new Set(['!grp-1', '!dm-old']);
+    const allMutedBadges = computeFolderBadges(all, (id) => mutedAll.has(id));
     expect(allMutedBadges.all).toEqual({ count: 7, allMuted: true });
     expect(allMutedBadges.unread).toEqual({ count: 7, allMuted: true });
   });

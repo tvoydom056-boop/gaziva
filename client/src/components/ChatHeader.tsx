@@ -1,7 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import { Avatar } from './Avatar';
 import { PhoneIcon } from './call/CallIcons';
+import {
+  BellIcon,
+  BellOffIcon,
+  CloseIcon,
+  InfoIcon,
+  LogOutIcon,
+  MoreVerticalIcon,
+  SearchIcon,
+  TrashIcon,
+} from './icons';
 
 export interface GroupMemberEntry {
   userId: string;
@@ -17,14 +27,16 @@ interface ChatHeaderProps {
   partnerAvatarMxc?: string | null;
   isSaved?: boolean;
   isGroup?: boolean;
-  groupMembers?: GroupMemberEntry[];
   isOnline: boolean;
+  isTyping?: boolean;
+  isMuted?: boolean;
   statusText: string;
   isEncrypted?: boolean;
   showBackButton?: boolean;
   onBack?: () => void;
-  onOpenSettings?: () => void;
   onOpenChatInfo?: () => void;
+  onToggleMute?: () => void;
+  onRequestLeave?: () => void;
   chatInfoOpen?: boolean;
   /** Аудиозвонок (только личные чаты) */
   onStartCall?: () => void;
@@ -51,14 +63,16 @@ export function ChatHeader({
   partnerAvatarMxc,
   isSaved = false,
   isGroup = false,
-  groupMembers = [],
   isOnline,
+  isTyping = false,
+  isMuted = false,
   statusText,
   isEncrypted = true,
   showBackButton = false,
   onBack,
-  onOpenSettings,
   onOpenChatInfo,
+  onToggleMute,
+  onRequestLeave,
   chatInfoOpen = false,
   onStartCall,
   callBusy = false,
@@ -74,7 +88,33 @@ export function ChatHeader({
   onSearchNext,
   onCloseSearch,
 }: ChatHeaderProps) {
-  const [membersOpen, setMembersOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  const showMoreMenu = Boolean(
+    onToggleSearch || onToggleMute || onOpenChatInfo || (!isSaved && onRequestLeave),
+  );
 
   return (
     <header className="relative shrink-0 pt-safe bg-sidebar border-b border-border-subtle z-20">
@@ -149,9 +189,11 @@ export function ChatHeader({
               </div>
               <p
                 className={`text-[12px] leading-[16px] font-normal truncate ${
-                  isOnline && !isGroup && !isSaved
-                    ? 'text-online'
-                    : 'text-text-secondary'
+                  isTyping
+                    ? 'text-accent-text font-medium'
+                    : isOnline && !isGroup && !isSaved
+                      ? 'text-online'
+                      : 'text-text-secondary'
                 }`}
               >
                 {statusText}
@@ -243,57 +285,104 @@ export function ChatHeader({
             </button>
           )}
 
-          {isGroup && !onOpenChatInfo && (
-            <button
-              type="button"
-              onClick={() => setMembersOpen((prev) => !prev)}
-              aria-label="Участники группы"
-              aria-expanded={membersOpen}
-              className={`min-w-11 min-h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-                membersOpen
-                  ? 'bg-accent-soft text-accent-text'
-                  : 'text-text-secondary hover:text-text-primary hover:bg-surface-elevated'
-              }`}
-            >
-              <svg
-                className="w-5 h-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+          {showMoreMenu && (
+            <div ref={menuWrapRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-label="Меню чата"
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                data-testid="chat-header-more-button"
+                className={`min-w-11 min-h-11 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  menuOpen
+                    ? 'bg-accent-soft text-accent-text'
+                    : 'text-text-secondary hover:text-text-primary hover:bg-surface-elevated'
+                }`}
               >
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-            </button>
-          )}
+                <MoreVerticalIcon className="w-5 h-5" />
+              </button>
 
-          {onOpenSettings && (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Настройки"
-              className="min-w-11 min-h-11 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated active:bg-surface transition-colors cursor-pointer"
-            >
-              <svg
-                className="w-5 h-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
-            </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  data-testid="chat-header-more-menu"
+                  className="absolute right-0 top-full mt-1.5 w-[232px] rounded-2xl bg-surface-elevated border border-border-strong shadow-[0_12px_32px_rgba(0,0,0,0.65)] p-1.5 space-y-0.5 z-30 animate-pop-in"
+                >
+                  {onToggleSearch && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onToggleSearch();
+                      }}
+                      className="w-full min-h-10 px-3 rounded-xl flex items-center justify-between gap-2 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <SearchIcon className="w-4 h-4 text-text-secondary shrink-0" />
+                        <span>Поиск</span>
+                      </span>
+                      <span className="text-[11px] text-text-muted">Ctrl+F</span>
+                    </button>
+                  )}
+                  {onToggleMute && !isSaved && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onToggleMute();
+                      }}
+                      className="w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+                    >
+                      {isMuted ? (
+                        <BellIcon className="w-4 h-4 text-text-secondary shrink-0" />
+                      ) : (
+                        <BellOffIcon className="w-4 h-4 text-text-secondary shrink-0" />
+                      )}
+                      <span>
+                        {isMuted ? 'Включить уведомления' : 'Выключить уведомления'}
+                      </span>
+                    </button>
+                  )}
+                  {onOpenChatInfo && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenChatInfo();
+                      }}
+                      className="w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-text-primary hover:bg-surface transition-colors cursor-pointer"
+                    >
+                      <InfoIcon className="w-4 h-4 text-text-secondary shrink-0" />
+                      <span>Информация о чате</span>
+                    </button>
+                  )}
+                  {!isSaved && onRequestLeave && (
+                    <div className="pt-1 border-t border-border-subtle">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onRequestLeave();
+                        }}
+                        className="w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-left text-[13px] font-medium text-danger-text hover:bg-danger-bg transition-colors cursor-pointer"
+                      >
+                        {isGroup ? (
+                          <LogOutIcon className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <TrashIcon className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>{isGroup ? 'Покинуть группу' : 'Удалить чат'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -369,60 +458,8 @@ export function ChatHeader({
             aria-label="Закрыть поиск"
             className="shrink-0 min-w-11 min-h-11 rounded-xl flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-elevated cursor-pointer"
           >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
+            <CloseIcon className="w-4 h-4" />
           </button>
-        </div>
-      )}
-
-      {/* Group members popover */}
-      {isGroup && membersOpen && (
-        <div className="absolute right-3 top-full mt-1.5 w-[260px] max-h-[300px] overflow-y-auto rounded-2xl bg-surface border border-border-default shadow-[0_12px_36px_rgba(0,0,0,0.6)] p-2 space-y-1 z-30 animate-pop-in">
-          <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-border-subtle">
-            <span className="text-[12px] font-semibold text-text-secondary">
-              Участники ({groupMembers.length})
-            </span>
-            <button
-              type="button"
-              onClick={() => setMembersOpen(false)}
-              className="text-[12px] text-accent-text hover:underline cursor-pointer"
-            >
-              Закрыть
-            </button>
-          </div>
-          {groupMembers.map((m) => (
-            <div
-              key={m.userId}
-              className="px-2 py-1.5 rounded-xl flex items-center gap-2.5"
-            >
-              <Avatar
-                id={m.userId}
-                name={m.displayName}
-                client={client}
-                avatarMxc={m.avatarMxc}
-                size="sm"
-              />
-              <div className="min-w-0">
-                <p className="text-[13px] font-medium text-text-primary truncate">
-                  {m.displayName}
-                </p>
-                <p className="text-[11px] text-text-muted font-mono truncate">
-                  {m.userId}
-                </p>
-              </div>
-            </div>
-          ))}
         </div>
       )}
     </header>

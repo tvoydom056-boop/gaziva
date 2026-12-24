@@ -40,9 +40,9 @@ function formatPartnerName(
   return localpart || partnerUserId;
 }
 
-function formatPresenceStatus(user: User | null): { isOnline: boolean; statusText: string } {
+export function formatPresenceStatus(user: User | null): { isOnline: boolean; statusText: string } {
   if (!user) {
-    return { isOnline: false, statusText: 'не в сети' };
+    return { isOnline: false, statusText: 'был(а) недавно' };
   }
   if (user.currentlyActive || user.presence === 'online') {
     return { isOnline: true, statusText: 'в сети' };
@@ -52,14 +52,14 @@ function formatPresenceStatus(user: User | null): { isOnline: boolean; statusTex
     const dayLabel = formatDateLabel(lastActiveTs);
     const timeLabel = formatMessageTime(lastActiveTs);
     if (dayLabel === 'Сегодня') {
-      return { isOnline: false, statusText: `был в ${timeLabel}` };
+      return { isOnline: false, statusText: `был(а) в ${timeLabel}` };
     }
     if (dayLabel === 'Вчера') {
-      return { isOnline: false, statusText: `был вчера в ${timeLabel}` };
+      return { isOnline: false, statusText: `был(а) вчера в ${timeLabel}` };
     }
-    return { isOnline: false, statusText: `был ${dayLabel}` };
+    return { isOnline: false, statusText: `был(а) ${dayLabel}` };
   }
-  return { isOnline: false, statusText: 'не в сети' };
+  return { isOnline: false, statusText: 'был(а) недавно' };
 }
 
 export function usePartner(

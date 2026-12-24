@@ -33,6 +33,7 @@ import {
   type VibrationPatternId,
 } from '../lib/vibration';
 import type { PushStatus } from '../matrix/push';
+import { CloseIcon } from './icons';
 
 interface NotificationSettingsPanelProps {
   push: PushStatus;
@@ -770,9 +771,9 @@ export function NotificationSettingsPanel({
                           type="button"
                           onClick={() => void handleDeleteSound(snd.id)}
                           aria-label={`Удалить ${snd.name}`}
-                          className="px-2 h-8 rounded-lg bg-danger-bg text-[11.5px] text-danger-text hover:bg-danger-solid hover:text-white cursor-pointer"
+                          className="px-2 h-8 rounded-lg bg-danger-bg text-[11.5px] text-danger-text hover:bg-danger-solid hover:text-white flex items-center justify-center cursor-pointer"
                         >
-                          ✕
+                          <CloseIcon className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     )}

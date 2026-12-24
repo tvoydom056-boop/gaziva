@@ -13,6 +13,17 @@ export function loadDraft(roomId: string, storage: Storage = window.localStorage
   }
 }
 
+export const DRAFT_CHANGED_EVENT = 'gaziva:draft-changed';
+
+function notifyDraftChanged(roomId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(DRAFT_CHANGED_EVENT, { detail: { roomId } }));
+  } catch {
+    // Ignore environments without CustomEvent
+  }
+}
+
 export function saveDraft(
   roomId: string,
   text: string,
@@ -25,6 +36,7 @@ export function saveDraft(
     } else {
       storage.setItem(getDraftKey(roomId), text);
     }
+    notifyDraftChanged(roomId);
   } catch {
     // Ignore storage quota or private mode errors
   }
@@ -34,6 +46,7 @@ export function clearDraft(roomId: string, storage: Storage = window.localStorag
   if (!roomId) return;
   try {
     storage.removeItem(getDraftKey(roomId));
+    notifyDraftChanged(roomId);
   } catch {
     // Ignore storage errors
   }

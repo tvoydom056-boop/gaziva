@@ -57,6 +57,27 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+:root {
+  --titlebar-h: 0px;
+}
+
+@media (display-mode: window-controls-overlay) {
+  :root {
+    --titlebar-h: env(titlebar-area-height, 33px);
+  }
+}
+
+.app-titlebar {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.app-titlebar button,
+.app-titlebar a {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
 :root,
 html[data-theme="indigo"] {
   --color-bubble-out: #2b5278;

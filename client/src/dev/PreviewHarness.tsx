@@ -677,13 +677,15 @@ function ChatPanePreview({
           avatarId="@petr:chat.gaziva.ru"
           partnerName={isGroupChat ? 'Семья' : 'Пётр'}
           isGroup={isGroupChat}
-          groupMembers={SAMPLE_GROUP_MEMBERS}
           isOnline={!isGroupChat}
-          statusText={isGroupChat ? '4 участн.' : 'в сети'}
+          isMuted={muted}
+          statusText={isGroupChat ? '4 участника' : 'в сети'}
           isEncrypted
           showBackButton={showBackButton}
           onBack={() => {}}
           onOpenChatInfo={() => setChatInfoOpen((v) => !v)}
+          onToggleMute={() => setMuted((m) => !m)}
+          onRequestLeave={() => {}}
           chatInfoOpen={chatInfoOpen}
           onStartCall={isGroupChat ? undefined : () => {}}
           callActiveInThisRoom={callActiveInThisRoom}
@@ -862,8 +864,6 @@ export function PreviewHarness() {
     return (
       <AppShell variant="workspace">
         <ChatList
-          myUserId="@ivan:chat.gaziva.ru"
-          myDisplayName="Иван"
           savedRoom={SAMPLE_SAVED_ROOM}
           chats={SAMPLE_CHATS}
           invites={SAMPLE_INVITES}
@@ -875,6 +875,9 @@ export function PreviewHarness() {
           onDeclineInvite={() => {}}
           onOpenNewChat={() => {}}
           onOpenDrawer={() => setDrawerOpen(true)}
+          onMarkRead={() => {}}
+          onMarkUnread={() => {}}
+          onRequestLeave={() => {}}
           onTogglePin={(id) =>
             setPrefs((p) => ({
               ...p,
@@ -957,8 +960,6 @@ export function PreviewHarness() {
         className="relative hidden md:flex shrink-0 h-full"
       >
         <ChatList
-          myUserId="@ivan:chat.gaziva.ru"
-          myDisplayName="Иван"
           savedRoom={SAMPLE_SAVED_ROOM}
           chats={SAMPLE_CHATS}
           invites={SAMPLE_INVITES}
@@ -971,6 +972,9 @@ export function PreviewHarness() {
           onDeclineInvite={() => {}}
           onOpenNewChat={() => {}}
           onOpenDrawer={() => setDrawerOpen(true)}
+          onMarkRead={() => {}}
+          onMarkUnread={() => {}}
+          onRequestLeave={() => {}}
           onTogglePin={(id) =>
             setPrefs((p) => ({
               ...p,
@@ -1001,8 +1005,6 @@ export function PreviewHarness() {
       {/* Mobile chat list behind mobile drawer */}
       <div className="flex md:hidden w-full h-full">
         <ChatList
-          myUserId="@ivan:chat.gaziva.ru"
-          myDisplayName="Иван"
           savedRoom={SAMPLE_SAVED_ROOM}
           chats={SAMPLE_CHATS}
           invites={SAMPLE_INVITES}

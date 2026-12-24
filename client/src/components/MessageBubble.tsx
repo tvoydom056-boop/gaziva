@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -11,7 +12,9 @@ import { createPortal } from 'react-dom';
 import type { MatrixClient } from 'matrix-js-sdk';
 import type { TranscribeState } from '../hooks/useTimeline';
 import { getGroupSenderColor } from '../lib/avatars';
+import { countEmojiOnly } from '../lib/emoji';
 import { formatMessageTime } from '../lib/groupByDate';
+import { splitLinks } from '../lib/linkify';
 import {
   QUICK_REACTIONS,
   splitHighlightParts,
@@ -22,6 +25,16 @@ import { downloadAndDecryptBlobUrl } from '../matrix/media';
 import { Avatar } from './Avatar';
 import { CallRecordBubble } from './call/CallRecordBubble';
 import { EncryptedImage } from './EncryptedImage';
+import {
+  CheckSquareIcon,
+  CopyIcon,
+  EditIcon,
+  ForwardIcon,
+  PinIcon,
+  QuoteIcon,
+  ReplyIcon,
+  TrashIcon,
+} from './icons';
 import type { LightboxImageData } from './Lightbox';
 import { VoicePlayer } from './VoicePlayer';
 
@@ -158,6 +171,8 @@ function StatusGlyph({ status }: { status: TimelineMessage['status'] }) {
   );
 }
 
+const MENTION_TOKEN_REGEX = /(@[\p{L}\p{N}._-]+)/gu;
+
 function HighlightedText({
   text,
   query,
@@ -167,10 +182,9 @@ function HighlightedText({
   query: string;
   isOwn: boolean;
 }) {
-  const parts = splitHighlightParts(text, query);
   const renderWithMentions = (segment: string, keyPrefix: string) => {
     if (!segment.includes('@')) return segment;
-    const tokens = segment.split(/(@[a-zA-Z0-9._-]+)/g);
+    const tokens = segment.split(MENTION_TOKEN_REGEX);
     return tokens.map((tok, i) =>
       tok.startsWith('@') && tok.length > 1 ? (
         <span
@@ -188,22 +202,50 @@ function HighlightedText({
       ),
     );
   };
+
+  const renderWithSearch = (segment: string, keyPrefix: string) => {
+    const parts = splitHighlightParts(segment, query);
+    return parts.map((part, idx) =>
+      part.match ? (
+        <mark
+          key={`${keyPrefix}-s-${idx}`}
+          className={`rounded px-0.5 ${
+            isOwn
+              ? 'bg-amber-300/90 text-slate-950'
+              : 'bg-accent-solid/55 text-white'
+          }`}
+        >
+          {part.text}
+        </mark>
+      ) : (
+        <span key={`${keyPrefix}-p-${idx}`}>
+          {renderWithMentions(part.text, `${keyPrefix}-${idx}`)}
+        </span>
+      ),
+    );
+  };
+
+  const linkParts = splitLinks(text);
   return (
     <>
-      {parts.map((part, idx) =>
-        part.match ? (
-          <mark
-            key={idx}
-            className={`rounded px-0.5 ${
+      {linkParts.map((part, idx) =>
+        part.kind === 'link' ? (
+          <a
+            key={`l-${idx}`}
+            href={part.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className={`underline underline-offset-2 break-all ${
               isOwn
-                ? 'bg-amber-300/90 text-slate-950'
-                : 'bg-accent-solid/55 text-white'
+                ? 'text-white decoration-white/70 hover:decoration-white'
+                : 'text-accent-text decoration-accent-text/70 hover:decoration-accent-text'
             }`}
           >
             {part.text}
-          </mark>
+          </a>
         ) : (
-          <span key={idx}>{renderWithMentions(part.text, String(idx))}</span>
+          <span key={`txt-${idx}`}>{renderWithSearch(part.text, `txt-${idx}`)}</span>
         ),
       )}
     </>
@@ -281,7 +323,9 @@ export const MessageBubble = memo(function MessageBubble({
   const longPressTimerRef = useRef<number | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; swiping: boolean } | null>(null);
   const lastTapAtRef = useRef<number>(0);
+  const lastTouchEndAtRef = useRef<number>(0);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   const timeLabel = formatMessageTime(message.timestamp);
   const topSpacing = isFirstInSeries ? 'mt-[8px]' : 'mt-[2px]';
@@ -316,6 +360,24 @@ export const MessageBubble = memo(function MessageBubble({
       window.removeEventListener('scroll', onScroll, true);
     };
   }, [menuPos, closeMenu]);
+
+  // Measure actual rendered context menu + reaction pill and clamp inside viewport
+  useLayoutEffect(() => {
+    if (!menuPos || !menuContainerRef.current || typeof window === 'undefined') return;
+    const rect = menuContainerRef.current.getBoundingClientRect();
+    const pad = 12;
+    let nextX = menuPos.x;
+    let nextY = menuPos.y;
+    if (rect.right > window.innerWidth - pad) {
+      nextX = Math.max(pad, menuPos.x - (rect.right - (window.innerWidth - pad)));
+    }
+    if (rect.bottom > window.innerHeight - pad) {
+      nextY = Math.max(pad, menuPos.y - (rect.bottom - (window.innerHeight - pad)));
+    }
+    if (Math.abs(nextX - menuPos.x) > 1 || Math.abs(nextY - menuPos.y) > 1) {
+      setMenuPos({ x: nextX, y: nextY });
+    }
+  }, [menuPos, showMoreReactions]);
 
   const openMenuAt = (clientX: number, clientY: number) => {
     const sel =
@@ -383,6 +445,7 @@ export const MessageBubble = memo(function MessageBubble({
   };
 
   const handleTouchEnd = () => {
+    lastTouchEndAtRef.current = Date.now();
     if (longPressTimerRef.current !== null) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
@@ -707,6 +770,7 @@ export const MessageBubble = memo(function MessageBubble({
         <div
           ref={bubbleRef}
           onDoubleClick={() => {
+            if (Date.now() - lastTouchEndAtRef.current < 800) return;
             if (selectionMode || message.isDeleted || message.isUndecryptable) return;
             if (onToggleReaction) {
               vibrateOnce([10]);
@@ -867,18 +931,43 @@ export const MessageBubble = memo(function MessageBubble({
               {fileError && (
                 <p className="mt-1 text-[12px] text-danger-text">{fileError}</p>
               )}
-              {metaBlock}
+              {message.body && message.body !== message.media.filename ? (
+                <div className="mt-1.5 text-[14px] leading-[20px] whitespace-pre-wrap break-words select-text after:content-[''] after:block after:clear-both">
+                  <HighlightedText
+                    text={message.body}
+                    query={searchQuery}
+                    isOwn={message.isOwn}
+                  />
+                  {metaInline}
+                </div>
+              ) : (
+                metaBlock
+              )}
             </div>
-          ) : isTextKind ? (
-            <div className="text-[14.5px] leading-[20.5px] font-normal whitespace-pre-wrap break-words select-text after:content-[''] after:block after:clear-both">
-              <HighlightedText
-                text={message.body}
-                query={searchQuery}
-                isOwn={message.isOwn}
-              />
-              {metaInline}
-            </div>
-          ) : (
+          ) : isTextKind ? (() => {
+            const emojiCount =
+              !message.replyTo && !message.isForwarded
+                ? countEmojiOnly(message.body)
+                : 0;
+            const emojiSizeClass =
+              emojiCount === 1
+                ? 'text-[40px] leading-[48px]'
+                : emojiCount >= 2 && emojiCount <= 3
+                  ? 'text-[32px] leading-[40px]'
+                  : 'text-[14.5px] leading-[20.5px]';
+            return (
+              <div
+                className={`${emojiSizeClass} font-normal whitespace-pre-wrap break-words select-text after:content-[''] after:block after:clear-both`}
+              >
+                <HighlightedText
+                  text={message.body}
+                  query={searchQuery}
+                  isOwn={message.isOwn}
+                />
+                {metaInline}
+              </div>
+            );
+          })() : (
             metaBlock
           )}
 
@@ -948,6 +1037,7 @@ export const MessageBubble = memo(function MessageBubble({
             }}
           >
             <div
+              ref={menuContainerRef}
               style={{ left: menuPos.x, top: menuPos.y }}
               className="fixed flex flex-col items-start gap-1.5 animate-pop-in"
               onMouseDown={(e) => e.stopPropagation()}
@@ -1010,19 +1100,7 @@ export const MessageBubble = memo(function MessageBubble({
                     }}
                     className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
                   >
-                    <svg
-                      className="w-4 h-4 text-text-secondary shrink-0"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <polyline points="9 14 4 9 9 4" />
-                      <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-                    </svg>
+                    <ReplyIcon className="w-4 h-4 text-text-secondary shrink-0" />
                     <span>Ответить</span>
                   </button>
                 )}
@@ -1037,9 +1115,7 @@ export const MessageBubble = memo(function MessageBubble({
                     }}
                     className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
                   >
-                    <span className="w-4 text-center text-text-secondary shrink-0" aria-hidden="true">
-                      ❝
-                    </span>
+                    <QuoteIcon className="w-4 h-4 text-text-secondary shrink-0" />
                     <span>Ответить с цитатой</span>
                   </button>
                 )}
@@ -1054,9 +1130,7 @@ export const MessageBubble = memo(function MessageBubble({
                     }}
                     className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
                   >
-                    <span className="w-4 text-center text-text-secondary shrink-0" aria-hidden="true">
-                      ↪
-                    </span>
+                    <ForwardIcon className="w-4 h-4 text-text-secondary shrink-0" />
                     <span>Переслать</span>
                   </button>
                 )}
@@ -1071,9 +1145,7 @@ export const MessageBubble = memo(function MessageBubble({
                     }}
                     className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
                   >
-                    <span className="w-4 text-center text-text-secondary shrink-0" aria-hidden="true">
-                      📌
-                    </span>
+                    <PinIcon className="w-4 h-4 text-text-secondary shrink-0" />
                     <span>{isPinned ? 'Открепить' : 'Закрепить'}</span>
                   </button>
                 )}
@@ -1088,9 +1160,7 @@ export const MessageBubble = memo(function MessageBubble({
                     }}
                     className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
                   >
-                    <span className="w-4 text-center text-text-secondary shrink-0" aria-hidden="true">
-                      ☑
-                    </span>
+                    <CheckSquareIcon className="w-4 h-4 text-text-secondary shrink-0" />
                     <span>Выбрать</span>
                   </button>
                 )}
@@ -1105,19 +1175,7 @@ export const MessageBubble = memo(function MessageBubble({
                     }}
                     className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
                   >
-                    <svg
-                      className="w-4 h-4 text-text-secondary shrink-0"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 20h9" />
-                      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                    </svg>
+                    <EditIcon className="w-4 h-4 text-text-secondary shrink-0" />
                     <span>Изменить</span>
                   </button>
                 )}
@@ -1129,19 +1187,7 @@ export const MessageBubble = memo(function MessageBubble({
                     onClick={handleCopy}
                     className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-text-primary hover:bg-white/[0.07] transition-colors cursor-pointer"
                   >
-                    <svg
-                      className="w-4 h-4 text-text-secondary shrink-0"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                    </svg>
+                    <CopyIcon className="w-4 h-4 text-text-secondary shrink-0" />
                     <span>Копировать текст</span>
                   </button>
                 )}
@@ -1158,21 +1204,7 @@ export const MessageBubble = memo(function MessageBubble({
                       }}
                       className="w-full h-9 px-2.5 rounded-lg flex items-center gap-3 text-left text-[13.5px] text-danger-text hover:bg-danger-bg transition-colors cursor-pointer"
                     >
-                      <svg
-                        className="w-4 h-4 shrink-0"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                        <path d="M10 11v6" />
-                        <path d="M14 11v6" />
-                      </svg>
+                      <TrashIcon className="w-4 h-4 shrink-0" />
                       <span>Удалить</span>
                     </button>
                   </>
