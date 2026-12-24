@@ -125,6 +125,28 @@ export interface CallEndInfo {
   hint?: string;
 }
 
+const MAX_ERROR_DETAIL_LEN = 90;
+
+function extractErrorDetail(errorMessage?: string | null): string | null {
+  if (!errorMessage) return null;
+  const stripped = errorMessage
+    .replace(/^(?:Failed to send invite|Failed to send answer|Signalling failed)\s*:\s*/i, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (
+    !stripped ||
+    stripped === 'undefined' ||
+    stripped === 'null' ||
+    /^(?:Failed to send invite|Failed to send answer|Signalling failed)$/i.test(stripped)
+  ) {
+    return null;
+  }
+  return stripped.length > MAX_ERROR_DETAIL_LEN
+    ? `${stripped.slice(0, MAX_ERROR_DETAIL_LEN - 1).trimEnd()}…`
+    : stripped;
+}
+
 function describeNoUserMediaError(errorMessage?: string | null): CallEndInfo {
   if (!errorMessage) {
     return { text: 'Нет доступа к микрофону', tone: 'danger' };
@@ -183,24 +205,36 @@ export function describeCallEnd(
       return describeNoUserMediaError(errorMessage);
     case 'ice_failed':
       return { text: 'Не удалось установить соединение', tone: 'danger' };
-    case 'send_invite':
+    case 'send_invite': {
+      const detail = extractErrorDetail(errorMessage);
       return {
         text: 'Не удалось отправить вызов',
         tone: 'danger',
-        hint: `Проверьте подключение к сети и попробуйте снова (Код: ${reason})`,
+        hint: detail
+          ? `Проверьте подключение к сети и попробуйте снова (${detail}; Код: ${reason})`
+          : `Проверьте подключение к сети и попробуйте снова (Код: ${reason})`,
       };
-    case 'send_answer':
+    }
+    case 'send_answer': {
+      const detail = extractErrorDetail(errorMessage);
       return {
         text: 'Не удалось отправить ответ',
         tone: 'danger',
-        hint: `Проверьте подключение к сети и попробуйте снова (Код: ${reason})`,
+        hint: detail
+          ? `Проверьте подключение к сети и попробуйте снова (${detail}; Код: ${reason})`
+          : `Проверьте подключение к сети и попробуйте снова (Код: ${reason})`,
       };
-    case 'signalling_timeout':
+    }
+    case 'signalling_timeout': {
+      const detail = extractErrorDetail(errorMessage);
       return {
         text: 'Сбой связи с сервером',
         tone: 'danger',
-        hint: `Сервер не ответил вовремя — попробуйте перезвонить (Код: ${reason})`,
+        hint: detail
+          ? `Сервер не ответил вовремя — попробуйте перезвонить (${detail}; Код: ${reason})`
+          : `Сервер не ответил вовремя — попробуйте перезвонить (Код: ${reason})`,
       };
+    }
     case 'unknown_devices':
       return {
         text: 'Ошибка шифрования устройств',

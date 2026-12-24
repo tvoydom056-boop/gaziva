@@ -187,12 +187,41 @@ vi.mock('../../src/lib/vibration', () => ({
   startVibrationLoop: (...args: unknown[]) => mockStartVibrationLoop(...args),
 }));
 
+const mockSendCallRingSignal = vi.fn(async (..._args: unknown[]) => {});
+const mockSendCallRingEndSignal = vi.fn(async (..._args: unknown[]) => {});
+vi.mock('../../src/matrix/callSignaling', () => ({
+  sendCallRingSignal: (...args: unknown[]) => mockSendCallRingSignal(...args),
+  sendCallRingEndSignal: (...args: unknown[]) => mockSendCallRingEndSignal(...args),
+}));
+
 import {
   CALL_ERROR_HINT_HOLD_MS,
   CALL_ERROR_HOLD_MS,
   useCall,
   type UseCallResult,
 } from '../../src/hooks/useCall';
+
+interface FakePendingEvent {
+  status: string | null;
+  type: string;
+  associatedStatus?: string | null;
+  getType: () => string;
+  getAssociatedStatus: () => string | null;
+}
+
+function makeFakePendingEvent(
+  type: string,
+  status: string | null,
+  associatedStatus: string | null = null,
+): FakePendingEvent {
+  return {
+    type,
+    status,
+    associatedStatus,
+    getType: () => type,
+    getAssociatedStatus: () => associatedStatus,
+  };
+}
 
 class FakeClient extends SimpleEmitter {
   sendEvent = vi.fn(async () => ({ event_id: '$ev' }));
@@ -203,9 +232,23 @@ class FakeClient extends SimpleEmitter {
   callEventHandler: { calls: Map<string, FakeCall> } = {
     calls: new Map(),
   };
+  pendingByRoom = new Map<string, FakePendingEvent[]>();
+  cancelPendingEvent = vi.fn((ev: FakePendingEvent) => {
+    for (const list of this.pendingByRoom.values()) {
+      const idx = list.indexOf(ev);
+      if (idx !== -1) list.splice(idx, 1);
+    }
+  });
 
   getMediaHandler = () => this.mediaHandler;
-  getRoom = () => null;
+  getRoom = (roomId: string) => {
+    const list = this.pendingByRoom.get(roomId);
+    return list ? { getPendingEvents: () => list } : null;
+  };
+  getRooms = () =>
+    [...this.pendingByRoom.values()].map((list) => ({
+      getPendingEvents: () => list,
+    }));
   getUser = () => null;
   getDeviceId = () => 'DEV1';
 }
@@ -840,6 +883,119 @@ describe('useCall state machine', () => {
 
       expect(getNotifications).toHaveBeenCalledWith({ tag: 'call:c-focus-dismiss' });
       expect(closeNotif).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('pending queue cleanup & ring signal timing', () => {
+    it('cancels stuck not_sent pending events before startCall without cancelling sending events', async () => {
+      const client = new FakeClient();
+      const stuckMsg = makeFakePendingEvent('m.room.message', 'not_sent');
+      const stuckAssoc = makeFakePendingEvent('m.call.invite', null, 'not_sent');
+      const sendingMsg = makeFakePendingEvent('m.room.message', 'sending');
+      client.pendingByRoom.set('!dm:chat.gaziva.ru', [stuckMsg, stuckAssoc, sendingMsg]);
+
+      renderWith(client);
+      // Startup cleanup cancels stale m.call.* not_sent events across rooms, leaving non-call stuckMsg
+      expect(client.cancelPendingEvent).toHaveBeenCalledWith(stuckAssoc);
+      expect(client.cancelPendingEvent).not.toHaveBeenCalledWith(stuckMsg);
+      expect(client.cancelPendingEvent).not.toHaveBeenCalledWith(sendingMsg);
+      client.cancelPendingEvent.mockClear();
+
+      const call = new FakeCall('c-clean-start');
+      nextCreatedCall = call;
+
+      await act(async () => {
+        await latest!.startCall('!dm:chat.gaziva.ru', '@petr:chat.gaziva.ru');
+      });
+
+      expect(client.cancelPendingEvent).toHaveBeenCalledWith(stuckMsg);
+      expect(client.cancelPendingEvent).not.toHaveBeenCalledWith(sendingMsg);
+      expect(client.pendingByRoom.get('!dm:chat.gaziva.ru')).toEqual([sendingMsg]);
+    });
+
+    it('cancels stuck not_sent pending events before answer without cancelling sending events', async () => {
+      const client = new FakeClient();
+      const stuckMsg = makeFakePendingEvent('m.room.message', 'not_sent');
+      const sendingMsg = makeFakePendingEvent('m.room.message', 'sending');
+      client.pendingByRoom.set('!dm:chat.gaziva.ru', [stuckMsg, sendingMsg]);
+
+      renderWith(client);
+      const incoming = new FakeCall('c-clean-ans', '!dm:chat.gaziva.ru', 'ringing');
+      act(() => {
+        client.emit('Call.incoming', incoming);
+      });
+
+      await act(async () => {
+        await latest!.answer();
+      });
+
+      expect(client.cancelPendingEvent).toHaveBeenCalledWith(stuckMsg);
+      expect(client.cancelPendingEvent).not.toHaveBeenCalledWith(sendingMsg);
+      expect(client.pendingByRoom.get('!dm:chat.gaziva.ru')).toEqual([sendingMsg]);
+    });
+
+    it('does NOT send ring or ring_end signals when placeVoiceCall fails before invite_sent, and clears newly stuck events', async () => {
+      const client = new FakeClient();
+      renderWith(client);
+
+      const stuckInvite = makeFakePendingEvent('m.call.invite', 'not_sent');
+      const call = new FakeCall('c-fail-before-invite');
+      call.placeVoiceCall.mockImplementation(async () => {
+        call.setState('create_offer');
+        client.pendingByRoom.set('!dm:chat.gaziva.ru', [stuckInvite]);
+        call.terminateSilently(
+          'send_invite',
+          'Failed to send invite: Error: Event blocked by other events not yet sent',
+        );
+      });
+      nextCreatedCall = call;
+
+      await act(async () => {
+        await latest!.startCall('!dm:chat.gaziva.ru', '@petr:chat.gaziva.ru');
+      });
+
+      expect(mockSendCallRingSignal).not.toHaveBeenCalled();
+      expect(mockSendCallRingEndSignal).not.toHaveBeenCalled();
+      expect(client.cancelPendingEvent).toHaveBeenCalledWith(stuckInvite);
+    });
+
+    it('sends ring signal once upon invite_sent and ring_end on cancel before connect', async () => {
+      const client = new FakeClient();
+      renderWith(client);
+
+      const call = new FakeCall('c-ring-timing');
+      call.placeVoiceCall.mockImplementation(async () => {
+        call.setState('create_offer');
+      });
+      nextCreatedCall = call;
+
+      await act(async () => {
+        await latest!.startCall('!dm:chat.gaziva.ru', '@petr:chat.gaziva.ru');
+      });
+      // Still creating offer — ring must NOT be sent prematurely
+      expect(mockSendCallRingSignal).not.toHaveBeenCalled();
+
+      act(() => {
+        call.setState('invite_sent');
+      });
+      expect(mockSendCallRingSignal).toHaveBeenCalledTimes(1);
+      expect(mockSendCallRingSignal).toHaveBeenCalledWith(
+        client,
+        '!dm:chat.gaziva.ru',
+        'c-ring-timing',
+        60_000,
+      );
+
+      act(() => {
+        latest!.hangup();
+      });
+      expect(mockSendCallRingEndSignal).toHaveBeenCalledTimes(1);
+      expect(mockSendCallRingEndSignal).toHaveBeenCalledWith(
+        client,
+        '!dm:chat.gaziva.ru',
+        'c-ring-timing',
+        'cancelled',
+      );
     });
   });
 });

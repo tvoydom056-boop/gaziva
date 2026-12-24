@@ -51,6 +51,10 @@ import {
   sendCallRingSignal,
 } from '../matrix/callSignaling';
 import { ensureResilientMediaHandler } from '../matrix/mediaHandlerFix';
+import {
+  clearBlockedPendingEvents,
+  clearStaleCallPendingEvents,
+} from '../matrix/pendingEvents';
 import { CALL_RING_END_EVENT_TYPE } from '../matrix/pushRules';
 import { useCallPrefs } from './useCallPrefs';
 import { useNotificationPrefs } from './useNotificationPrefs';
@@ -365,6 +369,19 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       let lastErrorCode: string | null = null;
       let lastErrorMessage: string | null = null;
       let finalized = false;
+      let ringSent = false;
+
+      const maybeSendRingSignal = () => {
+        if (
+          !ringSent &&
+          direction === 'outgoing' &&
+          call.state === CallState.InviteSent &&
+          !call.callHasEnded()
+        ) {
+          ringSent = true;
+          void sendCallRingSignal(client, call.roomId, callId, 60_000);
+        }
+      };
 
       setActiveCall({
         callId,
@@ -474,6 +491,13 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         if (finalized) return;
         finalized = true;
         const reason = call.hangupReason ?? lastErrorCode;
+        if (
+          reason === CallErrorCode.SendInvite ||
+          reason === CallErrorCode.SendAnswer ||
+          reason === CallErrorCode.SignallingFailed
+        ) {
+          clearBlockedPendingEvents(client, call.roomId);
+        }
         const endInfo = describeCallEnd(
           reason,
           call.hangupParty === CallParty.Remote,
@@ -489,8 +513,8 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         if (callRef.current === call) callRef.current = null;
         closeIncomingCallNotification(callId);
 
-        // Notify closed-app SW that ringing has ended
-        if (direction === 'outgoing' && !wasConnectedRef.current) {
+        // Notify closed-app SW that ringing has ended (only if we actually sent a ring)
+        if (direction === 'outgoing' && !wasConnectedRef.current && ringSent) {
           const endReason =
             reason === CallErrorCode.InviteTimeout
               ? 'missed'
@@ -555,6 +579,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
           finalize();
           return;
         }
+        maybeSendRingSignal();
         if (phase === 'connected' && !wasConnectedRef.current) {
           wasConnectedRef.current = true;
           const np = getNotificationPrefs();
@@ -603,7 +628,11 @@ export function useCall(client: MatrixClient | null): UseCallResult {
 
       syncFeeds();
       // Звонок мог завершиться ещё до подписки (например, сразу после initWithInvite)
-      if (call.callHasEnded()) finalize();
+      if (call.callHasEnded()) {
+        finalize();
+      } else {
+        maybeSendRingSignal();
+      }
     },
     [bindScreenTrackEnded, clearCloseTimer, clearScreenTrackListener, client, ensureMeter, patch, stopMeters],
   );
@@ -617,6 +646,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     if (!client || !call || call.callHasEnded() || answeredRef.current) return;
     answeredRef.current = true;
     closeIncomingCallNotification(call.callId);
+    clearBlockedPendingEvents(client, call.roomId);
     void sendCallRingEndSignal(client, call.roomId, call.callId, 'answered');
     const currentPrefs = getCallPrefs();
     pendingMuteRef.current = currentPrefs.joinMuted ? true : null;
@@ -747,6 +777,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
   useEffect(() => {
     if (!client) return;
     ensureResilientMediaHandler(client);
+    clearStaleCallPendingEvents(client);
     void applyMediaSettings(client, prefs, appliedSettingsRef);
   }, [client, prefs]);
 
@@ -876,6 +907,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       startingRef.current = true;
       try {
         ensureResilientMediaHandler(client);
+        clearBlockedPendingEvents(client, roomId);
         const currentPrefs = getCallPrefs();
         await applyMediaSettings(client, currentPrefs, appliedSettingsRef);
 
@@ -915,10 +947,6 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         startingRef.current = false;
         try {
           await call.placeVoiceCall();
-          // Send unencrypted call ring signal so closed-app push wakes partner
-          if (!call.callHasEnded()) {
-            void sendCallRingSignal(client, roomId, call.callId, 60_000);
-          }
         } catch {
           // Завершение придёт через State='ended' / Hangup
         }
@@ -957,6 +985,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     }
     closeIncomingCallNotification(call.callId);
     if (client) {
+      clearBlockedPendingEvents(client, call.roomId);
       void sendCallRingEndSignal(client, call.roomId, call.callId, 'declined');
     }
     try {

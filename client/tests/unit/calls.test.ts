@@ -210,6 +210,39 @@ describe('callUtils', () => {
     }
   });
 
+  it('includes sanitized diagnostic detail in hint when errorMessage is present for signalling errors', () => {
+    const detailed = describeCallEnd(
+      'send_invite',
+      false,
+      false,
+      'outgoing',
+      'Failed to send invite: Error: Event blocked by other events not yet sent',
+    );
+    expect(detailed.text).toBe('Не удалось отправить вызов');
+    expect(detailed.tone).toBe('danger');
+    expect(detailed.hint).toContain('Error: Event blocked by other events not yet sent');
+    expect(detailed.hint).toContain('Код: send_invite');
+    expect(detailed.hint).not.toContain('Failed to send invite:');
+
+    const longMsg = `Failed to send answer: ${'A'.repeat(140)}`;
+    const truncated = describeCallEnd('send_answer', false, false, 'incoming', longMsg);
+    expect(truncated.text).toBe('Не удалось отправить ответ');
+    expect(truncated.hint).toContain('Код: send_answer');
+    expect(truncated.hint).toContain('…');
+    expect(truncated.hint).not.toContain('A'.repeat(95));
+
+    const sigErr = describeCallEnd(
+      'signalling_timeout',
+      false,
+      false,
+      'outgoing',
+      'Signalling failed: TypeError: Failed to fetch',
+    );
+    expect(sigErr.text).toBe('Сбой связи с сервером');
+    expect(sigErr.hint).toContain('TypeError: Failed to fetch');
+    expect(sigErr.hint).toContain('Код: signalling_timeout');
+  });
+
   it('describes phases with exact contract texts', () => {
     expect(describeCallPhase('calling', null)).toBe('Вызов…');
     expect(describeCallPhase('connecting', null)).toBe('Соединение…');
