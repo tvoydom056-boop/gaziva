@@ -167,7 +167,10 @@ async function applyMediaSettings(
 }
 
 function showIncomingCallNotification(roomId: string, callId: string): void {
-  if (typeof document === 'undefined' || !document.hidden) return;
+  if (typeof document === 'undefined') return;
+  const focused =
+    !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
+  if (focused) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   const tag = `call:${callId}`;
@@ -185,7 +188,7 @@ function showIncomingCallNotification(roomId: string, callId: string): void {
         requireInteraction: true,
         icon: '/icons/icon-192.png',
         badge: '/icons/badge.png',
-        data: { url, roomId, callId },
+        data: { url, roomId, callId, isCall: true },
         actions: [
           { action: 'answer', title: 'Ответить' },
           { action: 'reject', title: 'Отклонить' },
@@ -242,7 +245,6 @@ export function useCall(client: MatrixClient | null): UseCallResult {
   const screenshareBusyRef = useRef(false);
   const screenTrackCleanupRef = useRef<(() => void) | null>(null);
   const pendingAutoAnswerRef = useRef<{ callId: string; expiresAt: number } | null>(null);
-  const answerRef = useRef<(() => Promise<void>) | null>(null);
   const attachRef = useRef<
     ((call: MatrixCall, direction: CallDirectionKind, partnerId: string | null) => void) | null
   >(null);
@@ -569,6 +571,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       };
 
       const onError = (err: CallError) => {
+        console.warn('[Gaziva Call]', err.code, err.message);
         lastErrorCode = err.code;
         lastErrorMessage = err.message ?? null;
       };
@@ -609,12 +612,43 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     attachRef.current = attachCall;
   }, [attachCall]);
 
+  const answer = useCallback(async () => {
+    const call = callRef.current;
+    if (!client || !call || call.callHasEnded() || answeredRef.current) return;
+    answeredRef.current = true;
+    closeIncomingCallNotification(call.callId);
+    void sendCallRingEndSignal(client, call.roomId, call.callId, 'answered');
+    const currentPrefs = getCallPrefs();
+    pendingMuteRef.current = currentPrefs.joinMuted ? true : null;
+    patch(call.callId, { phase: 'connecting', micMuted: currentPrefs.joinMuted });
+    ensureResilientMediaHandler(client);
+    await applyMediaSettings(client, currentPrefs, appliedSettingsRef);
+    try {
+      await call.answer(true, false);
+    } catch {
+      // Завершение придёт через State='ended' / Hangup
+    }
+    // SDK при отказе в микрофоне завершает звонок локально и не шлёт hangup —
+    // сообщаем звонящему сами, иначе у него «Вызов…» идёт до таймаута.
+    if (call.callHasEnded() && call.hangupReason === CallErrorCode.NoUserMedia) {
+      void client
+        .sendEvent(call.roomId, EventType.CallHangup, {
+          call_id: call.callId,
+          version: '1',
+          party_id: client.getDeviceId() ?? '',
+          reason: CallErrorCode.UserHangup,
+        })
+        .catch(() => {});
+    }
+  }, [client, patch]);
+
   // Входящие звонки
   useEffect(() => {
     if (!client) return;
     const onIncoming = (call: MatrixCall) => {
       const current = callRef.current;
       if ((current && !current.callHasEnded()) || startingRef.current) {
+        if (current === call) return;
         try {
           call.hangup(CallErrorCode.UserBusy, false);
         } catch {
@@ -632,7 +666,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
         (pending.callId === call.callId || pending.callId === '*')
       ) {
         pendingAutoAnswerRef.current = null;
-        void answerRef.current?.();
+        void answer();
         return;
       }
 
@@ -660,7 +694,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     return () => {
       client.off(CallEventHandlerEvent.Incoming, onIncoming);
     };
-  }, [client, attachCall]);
+  }, [client, attachCall, answer]);
 
   // Listen for unencrypted `ru.gaziva.call.ring_end` (e.g. partner clicked "Отклонить" in closed-app SW)
   useEffect(() => {
@@ -719,6 +753,29 @@ export function useCall(client: MatrixClient | null): UseCallResult {
   // Рингтон входящего (с выбором мелодии, громкостью, нарастанием и вибрацией) + гудки исходящего
   const phase = activeCall?.phase ?? null;
   const activeRoomId = activeCall?.roomId ?? null;
+  const activeCallId = activeCall?.callId ?? null;
+
+  // Когда пользователь возвращает фокус в окно во время входящего звонка —
+  // убираем системное уведомление (внутри окна уже видна карточка входящего звонка)
+  useEffect(() => {
+    if (phase !== 'incoming' || !activeCallId) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    const dismissIfFocused = () => {
+      const focused =
+        !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
+      if (focused) {
+        closeIncomingCallNotification(activeCallId);
+      }
+    };
+
+    window.addEventListener('focus', dismissIfFocused);
+    document.addEventListener('visibilitychange', dismissIfFocused);
+    return () => {
+      window.removeEventListener('focus', dismissIfFocused);
+      document.removeEventListener('visibilitychange', dismissIfFocused);
+    };
+  }, [phase, activeCallId]);
   useEffect(() => {
     let soundHandle: SoundHandle | null = null;
     let vibHandle: VibrationHandle | null = null;
@@ -872,56 +929,25 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     [client, attachCall, clearCloseTimer],
   );
 
-  const answer = useCallback(async () => {
-    const call = callRef.current;
-    if (!client || !call || call.callHasEnded() || answeredRef.current) return;
-    answeredRef.current = true;
-    closeIncomingCallNotification(call.callId);
-    void sendCallRingEndSignal(client, call.roomId, call.callId, 'answered');
-    const currentPrefs = getCallPrefs();
-    pendingMuteRef.current = currentPrefs.joinMuted ? true : null;
-    patch(call.callId, { phase: 'connecting', micMuted: currentPrefs.joinMuted });
-    ensureResilientMediaHandler(client);
-    await applyMediaSettings(client, currentPrefs, appliedSettingsRef);
-    try {
-      await call.answer(true, false);
-    } catch {
-      // Завершение придёт через State='ended' / Hangup
-    }
-    // SDK при отказе в микрофоне завершает звонок локально и не шлёт hangup —
-    // сообщаем звонящему сами, иначе у него «Вызов…» идёт до таймаута.
-    if (call.callHasEnded() && call.hangupReason === CallErrorCode.NoUserMedia) {
-      void client
-        .sendEvent(call.roomId, EventType.CallHangup, {
-          call_id: call.callId,
-          version: '1',
-          party_id: client.getDeviceId() ?? '',
-          reason: CallErrorCode.UserHangup,
-        })
-        .catch(() => {});
-    }
-  }, [client, patch]);
-
-  useEffect(() => {
-    answerRef.current = answer;
-  }, [answer]);
-
-  const requestAutoAnswer = useCallback((callId: string) => {
-    const current = callRef.current;
-    if (
-      current &&
-      !current.callHasEnded() &&
-      !answeredRef.current &&
-      (current.callId === callId || callId === '*')
-    ) {
-      void answerRef.current?.();
-      return;
-    }
-    pendingAutoAnswerRef.current = {
-      callId,
-      expiresAt: Date.now() + 25_000,
-    };
-  }, []);
+  const requestAutoAnswer = useCallback(
+    (callId: string) => {
+      const current = callRef.current;
+      if (
+        current &&
+        !current.callHasEnded() &&
+        !answeredRef.current &&
+        (current.callId === callId || callId === '*')
+      ) {
+        void answer();
+        return;
+      }
+      pendingAutoAnswerRef.current = {
+        callId,
+        expiresAt: Date.now() + 25_000,
+      };
+    },
+    [answer],
+  );
 
   const reject = useCallback(() => {
     const call = callRef.current;

@@ -183,6 +183,40 @@ export function describeCallEnd(
       return describeNoUserMediaError(errorMessage);
     case 'ice_failed':
       return { text: 'Не удалось установить соединение', tone: 'danger' };
+    case 'send_invite':
+      return {
+        text: 'Не удалось отправить вызов',
+        tone: 'danger',
+        hint: `Проверьте подключение к сети и попробуйте снова (Код: ${reason})`,
+      };
+    case 'send_answer':
+      return {
+        text: 'Не удалось отправить ответ',
+        tone: 'danger',
+        hint: `Проверьте подключение к сети и попробуйте снова (Код: ${reason})`,
+      };
+    case 'signalling_timeout':
+      return {
+        text: 'Сбой связи с сервером',
+        tone: 'danger',
+        hint: `Сервер не ответил вовремя — попробуйте перезвонить (Код: ${reason})`,
+      };
+    case 'unknown_devices':
+      return {
+        text: 'Ошибка шифрования устройств',
+        tone: 'danger',
+        hint: `Обновите страницу и повторите звонок (Код: ${reason})`,
+      };
+    case 'create_offer':
+    case 'local_offer_failed':
+    case 'create_answer':
+    case 'set_local_description':
+    case 'set_remote_description':
+      return {
+        text: 'Ошибка WebRTC-соединения',
+        tone: 'danger',
+        hint: `Не удалось согласовать аудиосессию — попробуйте перезвонить (Код: ${reason})`,
+      };
     case 'answered_elsewhere':
       return { text: 'Принят на другом устройстве', tone: 'neutral' };
     case undefined:
@@ -198,7 +232,11 @@ export function describeCallEnd(
       }
       return { text: 'Звонок завершён', tone: 'neutral' };
     default:
-      return { text: 'Звонок прерван', tone: 'danger' };
+      return {
+        text: 'Звонок прерван',
+        tone: 'danger',
+        ...(reason ? { hint: `Код ошибки: ${reason}` } : {}),
+      };
   }
 }
 

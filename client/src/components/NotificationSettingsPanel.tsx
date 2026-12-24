@@ -940,9 +940,24 @@ export function NotificationSettingsPanel({
           label="Push-уведомления на этом устройстве"
           description="На экране блокировки только «Новое сообщение» или «Входящий звонок», без текста и имён"
           checked={push.enabled}
-          disabled={pushBusy || !push.supported || push.iosNeedsStandalone}
+          disabled={
+            pushBusy ||
+            !push.supported ||
+            push.iosNeedsStandalone ||
+            !push.vapidConfigured
+          }
           onToggle={onTogglePush}
         />
+
+        {push.supported && !push.vapidConfigured && (
+          <p
+            role="alert"
+            data-testid="push-vapid-warning"
+            className="p-2.5 rounded-xl bg-warning-bg border border-warning-border text-warning-text text-[12px] leading-[17px]"
+          >
+            На сервере не настроен VAPID-ключ (VITE_VAPID_PUBLIC_KEY) — уведомления при закрытом приложении недоступны
+          </p>
+        )}
 
         {push.iosNeedsStandalone && (
           <p className="p-2.5 rounded-xl bg-warning-bg border border-warning-border text-warning-text text-[12px] leading-[17px]">
@@ -952,7 +967,7 @@ export function NotificationSettingsPanel({
           </p>
         )}
 
-        {!push.supported && (
+        {!push.supported && !push.iosNeedsStandalone && (
           <p className="text-[12px] leading-[16px] text-text-muted">
             Этот браузер не поддерживает Web Push уведомления.
           </p>
@@ -986,6 +1001,9 @@ export function NotificationSettingsPanel({
           </p>
           <p>
             • Когда приложение полностью закрыто, браузеры не позволяют играть свой аудиофайл — приходит системное уведомление со звуком ОС (на Android с вибрацией и кнопками «Ответить / Отклонить», на iPhone — стандартное уведомление iOS).
+          </p>
+          <p>
+            • На компьютере (Windows/macOS) для звонков при закрытом окне включите в Chrome/Edge работу фоновых сервисов в настройках системы браузера.
           </p>
         </div>
       </section>

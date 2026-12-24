@@ -169,7 +169,45 @@ describe('callUtils', () => {
     expect(busyMic.text).toBe('Микрофон занят или недоступен');
     expect(busyMic.hint).toBeTruthy();
     expect(describeCallEnd('user_busy', true, false, 'outgoing').text).toBe('Собеседник занят');
-    expect(describeCallEnd('something_new', true, true, 'incoming').tone).toBe('danger');
+    const unknown = describeCallEnd('something_new', true, true, 'incoming');
+    expect(unknown.text).toBe('Звонок прерван');
+    expect(unknown.tone).toBe('danger');
+    expect(unknown.hint).toBe('Код ошибки: something_new');
+  });
+
+  it('describes specific signalling, crypto and WebRTC error codes with diagnostic hints', () => {
+    const sendInvite = describeCallEnd('send_invite', false, false, 'outgoing');
+    expect(sendInvite.text).toBe('Не удалось отправить вызов');
+    expect(sendInvite.tone).toBe('danger');
+    expect(sendInvite.hint).toContain('Код: send_invite');
+
+    const sendAnswer = describeCallEnd('send_answer', false, false, 'incoming');
+    expect(sendAnswer.text).toBe('Не удалось отправить ответ');
+    expect(sendAnswer.tone).toBe('danger');
+    expect(sendAnswer.hint).toContain('Код: send_answer');
+
+    const sigTimeout = describeCallEnd('signalling_timeout', false, false, 'outgoing');
+    expect(sigTimeout.text).toBe('Сбой связи с сервером');
+    expect(sigTimeout.tone).toBe('danger');
+    expect(sigTimeout.hint).toContain('Код: signalling_timeout');
+
+    const unknownDevices = describeCallEnd('unknown_devices', false, false, 'outgoing');
+    expect(unknownDevices.text).toBe('Ошибка шифрования устройств');
+    expect(unknownDevices.tone).toBe('danger');
+    expect(unknownDevices.hint).toContain('Код: unknown_devices');
+
+    for (const code of [
+      'create_offer',
+      'local_offer_failed',
+      'create_answer',
+      'set_local_description',
+      'set_remote_description',
+    ]) {
+      const webrtcErr = describeCallEnd(code, false, false, 'outgoing');
+      expect(webrtcErr.text).toBe('Ошибка WebRTC-соединения');
+      expect(webrtcErr.tone).toBe('danger');
+      expect(webrtcErr.hint).toContain(`Код: ${code}`);
+    }
   });
 
   it('describes phases with exact contract texts', () => {

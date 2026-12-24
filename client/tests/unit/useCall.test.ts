@@ -665,5 +665,181 @@ describe('useCall state machine', () => {
       expect(latest!.activeCall?.callId).toBe('c-cold-start');
       expect(latest!.activeCall?.phase).toBe('incoming');
     });
+
+    it('auto-answers cold-start adopted call when requestAutoAnswer was primed before client mounted', async () => {
+      renderWith(null);
+
+      act(() => {
+        latest!.requestAutoAnswer?.('c-cold-pre');
+      });
+
+      const client = new FakeClient();
+      const missedEventCall = new FakeCall('c-cold-pre', '!dm:chat.gaziva.ru', 'ringing');
+      client.callEventHandler.calls.set(missedEventCall.callId, missedEventCall);
+
+      await act(async () => {
+        renderWith(client);
+        await Promise.resolve();
+      });
+
+      expect(missedEventCall.answer).toHaveBeenCalledWith(true, false);
+    });
+
+    it('auto-answers cold-start adopted call when requestAutoAnswer is called right after adoption', async () => {
+      const client = new FakeClient();
+      const missedEventCall = new FakeCall('c-cold-post', '!dm:chat.gaziva.ru', 'ringing');
+      client.callEventHandler.calls.set(missedEventCall.callId, missedEventCall);
+
+      renderWith(client);
+      expect(latest!.activeCall?.callId).toBe('c-cold-post');
+      expect(latest!.activeCall?.phase).toBe('incoming');
+
+      await act(async () => {
+        latest!.requestAutoAnswer?.('c-cold-post');
+        await Promise.resolve();
+      });
+
+      expect(missedEventCall.answer).toHaveBeenCalledWith(true, false);
+    });
+  });
+
+  describe('system incoming call notifications', () => {
+    const originalNotification = globalThis.Notification;
+    const originalSwDescriptor = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    let hasFocusSpy: ReturnType<typeof vi.spyOn>;
+    let showNotification: ReturnType<typeof vi.fn>;
+    let getNotifications: ReturnType<typeof vi.fn>;
+    let isHidden = false;
+
+    beforeEach(() => {
+      isHidden = false;
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => isHidden,
+      });
+      hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+
+      showNotification = vi.fn(async () => {});
+      getNotifications = vi.fn(async () => []);
+      const fakeReg = {
+        showNotification,
+        getNotifications,
+      };
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        value: {
+          ready: Promise.resolve(fakeReg),
+          getRegistration: vi.fn(async () => fakeReg),
+        },
+      });
+      Object.defineProperty(globalThis, 'Notification', {
+        configurable: true,
+        value: { permission: 'granted' },
+      });
+    });
+
+    afterEach(() => {
+      hasFocusSpy.mockRestore();
+      delete (document as unknown as { hidden?: boolean }).hidden;
+      if (originalSwDescriptor) {
+        Object.defineProperty(navigator, 'serviceWorker', originalSwDescriptor);
+      } else {
+        delete (navigator as unknown as { serviceWorker?: unknown }).serviceWorker;
+      }
+      if (originalNotification === undefined) {
+        delete (globalThis as unknown as { Notification?: unknown }).Notification;
+      } else {
+        Object.defineProperty(globalThis, 'Notification', {
+          configurable: true,
+          value: originalNotification,
+        });
+      }
+    });
+
+    it('fires SW showNotification when window is visible (hidden=false) but unfocused (hasFocus=false)', async () => {
+      isHidden = false;
+      hasFocusSpy.mockReturnValue(false);
+
+      const client = new FakeClient();
+      renderWith(client);
+
+      const incoming = new FakeCall('c-unfocused', '!dm:chat.gaziva.ru', 'ringing');
+      await act(async () => {
+        client.emit('Call.incoming', incoming);
+        await Promise.resolve();
+      });
+
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      expect(showNotification).toHaveBeenCalledWith(
+        'Gaziva',
+        expect.objectContaining({
+          body: 'Входящий звонок',
+          tag: 'call:c-unfocused',
+          data: expect.objectContaining({
+            roomId: '!dm:chat.gaziva.ru',
+            callId: 'c-unfocused',
+            isCall: true,
+          }),
+        }),
+      );
+    });
+
+    it('does NOT fire SW showNotification when window is both visible and focused', async () => {
+      isHidden = false;
+      hasFocusSpy.mockReturnValue(true);
+
+      const client = new FakeClient();
+      renderWith(client);
+
+      const incoming = new FakeCall('c-focused', '!dm:chat.gaziva.ru', 'ringing');
+      await act(async () => {
+        client.emit('Call.incoming', incoming);
+        await Promise.resolve();
+      });
+
+      expect(showNotification).not.toHaveBeenCalled();
+    });
+
+    it('auto-closes incoming call notification when window regains focus', async () => {
+      isHidden = false;
+      hasFocusSpy.mockReturnValue(false);
+
+      const closeNotif = vi.fn();
+      getNotifications.mockImplementation(async (filter?: { tag?: string }) =>
+        filter?.tag === 'call:c-focus-dismiss'
+          ? [{ tag: 'call:c-focus-dismiss', close: closeNotif }]
+          : [],
+      );
+
+      const client = new FakeClient();
+      renderWith(client);
+
+      const incoming = new FakeCall('c-focus-dismiss', '!dm:chat.gaziva.ru', 'ringing');
+      await act(async () => {
+        client.emit('Call.incoming', incoming);
+        await Promise.resolve();
+      });
+      expect(showNotification).toHaveBeenCalledTimes(1);
+      expect(closeNotif).not.toHaveBeenCalled();
+
+      // Still unfocused: visibilitychange must not dismiss
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(closeNotif).not.toHaveBeenCalled();
+
+      // User focuses the window: notification is dismissed
+      hasFocusSpy.mockReturnValue(true);
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getNotifications).toHaveBeenCalledWith({ tag: 'call:c-focus-dismiss' });
+      expect(closeNotif).toHaveBeenCalledTimes(1);
+    });
   });
 });

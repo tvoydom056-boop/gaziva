@@ -22,6 +22,11 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { InAppNotificationToast } from './components/InAppNotificationToast';
 import { LogoMark } from './components/LogoMark';
 import { NavigationDrawer } from './components/NavigationDrawer';
+import {
+  dismissPushPrompt,
+  isPushPromptDismissed,
+  PushPromptBanner,
+} from './components/PushPromptBanner';
 import { SidebarResizeHandle } from './components/SidebarResizeHandle';
 import { config } from './config';
 import { useCall } from './hooks/useCall';
@@ -57,7 +62,12 @@ import {
   type CryptoSetupMode,
 } from './matrix/crypto';
 import { revokeAllCachedMediaUrls } from './matrix/media';
-import { disablePush } from './matrix/push';
+import {
+  disablePush,
+  enablePush,
+  getPushStatus,
+  type PushStatus,
+} from './matrix/push';
 import {
   ensureCallPushRules,
   setServerRoomMute,
@@ -197,6 +207,12 @@ export function App() {
   const [chatPrefs, setChatPrefs] = useState<ChatPrefs>(() => loadChatPrefs());
   const [myDisplayName, setMyDisplayName] = useState('');
   const [myAvatarMxc, setMyAvatarMxc] = useState<string | null>(null);
+  const [pushStatus, setPushStatus] = useState<PushStatus | null>(null);
+  const [pushPromptDismissed, setPushPromptDismissed] = useState<boolean>(() =>
+    isPushPromptDismissed(),
+  );
+  const [pushPromptBusy, setPushPromptBusy] = useState(false);
+  const [pushPromptError, setPushPromptError] = useState<string | null>(null);
 
   const tabLockRef = useRef<TabLockHandle | null>(null);
   const clientRef = useRef<MatrixClient | null>(null);
@@ -289,6 +305,9 @@ export function App() {
     setDrawerOpen(false);
     setNewChatOpen(false);
     setInviteModalOpen(false);
+    setPushStatus(null);
+    setPushPromptBusy(false);
+    setPushPromptError(null);
 
     await performFullLogout(active, async () => {
       if (active) {
@@ -499,6 +518,12 @@ export function App() {
           else void calls.answer();
         } else if (data.action === 'reject') {
           calls.reject();
+        } else if (data.action === 'focus') {
+          setCallMinimized(false);
+          if (data.roomId) {
+            setSettingsOpen(false);
+            setActiveRoomId(data.roomId);
+          }
         }
       }
     };
@@ -560,6 +585,51 @@ export function App() {
     roomsState.chats,
     roomsState.savedRoom,
   ]);
+
+  // Check Web Push status in workspace so we can prompt users to enable call notifications
+  useEffect(() => {
+    if (screen !== 'workspace' || !client || pushPromptDismissed) return;
+    let cancelled = false;
+    void getPushStatus(client)
+      .then((status) => {
+        if (!cancelled) {
+          setPushStatus(status);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [screen, client, pushPromptDismissed, settingsOpen]);
+
+  const handleEnablePushPrompt = useCallback(async () => {
+    if (!client || pushPromptBusy) return;
+    setPushPromptBusy(true);
+    setPushPromptError(null);
+    try {
+      await enablePush(client);
+    } catch (err) {
+      setPushPromptError(
+        err instanceof Error
+          ? err.message
+          : 'Не удалось включить уведомления',
+      );
+    } finally {
+      try {
+        const nextStatus = await getPushStatus(client);
+        setPushStatus(nextStatus);
+      } catch {
+        // Keep previous push status if refresh fails
+      }
+      setPushPromptBusy(false);
+    }
+  }, [client, pushPromptBusy]);
+
+  const handleDismissPushPrompt = useCallback(() => {
+    dismissPushPrompt();
+    setPushPromptDismissed(true);
+    setPushPromptError(null);
+  }, []);
 
   const handleTogglePin = useCallback((roomId: string) => {
     setChatPrefs((prev) => {
@@ -938,6 +1008,14 @@ export function App() {
             onToggleMic={() => void calls.toggleMic()}
             onStopScreenshare={() => void calls.toggleScreenshare()}
             onHangup={calls.hangup}
+          />
+        ) : !pushPromptDismissed && pushStatus ? (
+          <PushPromptBanner
+            push={pushStatus}
+            busy={pushPromptBusy}
+            error={pushPromptError}
+            onEnable={() => void handleEnablePushPrompt()}
+            onDismiss={handleDismissPushPrompt}
           />
         ) : undefined
       }
