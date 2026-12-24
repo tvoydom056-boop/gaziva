@@ -44,6 +44,8 @@ const CALL_RING_END_TYPE = 'ru.gaziva.call.ring_end';
 
 // Track recent room notifications to coalesce rapid E2EE bursts (e.g. m.call.* events)
 const lastRoomPushAt = new Map<string, number>();
+// Suppress redundant "Новое сообщение" pushes while a room is actively ringing (m.call.candidates burst)
+const activeRingUntilByRoom = new Map<string, number>();
 // Track active call rings so ring_end stops re-notifying immediately
 const endedCallIds = new Set<string>();
 
@@ -236,6 +238,14 @@ async function handlePushEvent(event: PushEvent): Promise<void> {
     const vibSeq = silent ? [] : getVibrationSequence(prefs.vibrationPatternId);
     const callUrl = `/?room=${encodeURIComponent(payload.roomId)}&call=${encodeURIComponent(callId)}`;
 
+    // Закрываем возможный «Новое сообщение», который успел прийти от зашифрованного m.call.invite,
+    // и не дублируем его на последующих m.call.candidates пока идёт дозвон.
+    activeRingUntilByRoom.set(payload.roomId, now + Math.min(lifetime, 65_000));
+    const roomNotifs = await self.registration
+      .getNotifications({ tag: `room:${payload.roomId}` })
+      .catch(() => []);
+    roomNotifs.forEach((n) => n.close());
+
     const callOptions: GazivaNotificationOptions = {
       body: 'Входящий звонок',
       tag: `call:${callId}`,
@@ -265,6 +275,7 @@ async function handlePushEvent(event: PushEvent): Promise<void> {
 
   // 2. Call ring ended signal (`ru.gaziva.call.ring_end`)
   if (matrixEvent?.type === CALL_RING_END_TYPE && payload.roomId) {
+    activeRingUntilByRoom.delete(payload.roomId);
     const content = matrixEvent.content ?? {};
     const callId =
       typeof content.call_id === 'string' && content.call_id
@@ -303,6 +314,35 @@ async function handlePushEvent(event: PushEvent): Promise<void> {
 
   // 3. Regular message push (strictly "Новое сообщение" on lock screen — zero plaintext or room names)
   const roomId = payload.roomId;
+  // Если в этой комнате прямо сейчас идёт входящий звонок и прилетело ещё одно
+  // зашифрованное событие (например m.call.candidates), обновляем call-уведомление тихо
+  // (iOS требует показать уведомление на каждый push), не перебивая звонок баннером «Новое сообщение».
+  const ringUntil = roomId ? (activeRingUntilByRoom.get(roomId) ?? 0) : 0;
+  if (roomId && ringUntil > now && matrixEvent?.type === 'm.room.encrypted') {
+    const existingCalls = await self.registration.getNotifications().catch(() => []);
+    const activeCallNotif = existingCalls.find((n) => {
+      const d = n.data as { roomId?: string; isCall?: boolean } | undefined;
+      return d?.isCall && d.roomId === roomId;
+    });
+    if (activeCallNotif) {
+      const silentUpdate: GazivaNotificationOptions = {
+        body: 'Входящий звонок',
+        tag: activeCallNotif.tag,
+        renotify: false,
+        requireInteraction: true,
+        silent: true,
+        icon: '/icons/icon-192.png',
+        badge: '/icons/badge.png',
+        data: activeCallNotif.data,
+        actions: [
+          { action: 'answer', title: 'Ответить' },
+          { action: 'reject', title: 'Отклонить' },
+        ],
+      };
+      await self.registration.showNotification('Gaziva', silentUpdate);
+      return;
+    }
+  }
   const tag = roomId ? `room:${roomId}` : 'gaziva-new';
   const prevPushTs = roomId ? (lastRoomPushAt.get(roomId) ?? 0) : 0;
   const isBurst = Boolean(roomId && now - prevPushTs < 10_000);

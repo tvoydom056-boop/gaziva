@@ -328,6 +328,18 @@ export function CallScreen({
         </div>
       </div>
 
+      {ended && call.endInfo?.hint && (
+        <div className="shrink-0 flex justify-center px-4 pt-1">
+          <p
+            role="alert"
+            data-testid="call-error-hint"
+            className="max-w-[520px] rounded-xl bg-danger-bg/90 border border-danger-border px-3.5 py-2 text-center text-[13px] leading-[18px] text-danger-text"
+          >
+            {call.endInfo.hint}
+          </p>
+        </div>
+      )}
+
       {isLocalSharing && onToggleScreenshare && (
         <div className="shrink-0 flex justify-center px-3 pt-1">
           <div

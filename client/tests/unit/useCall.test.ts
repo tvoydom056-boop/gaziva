@@ -142,8 +142,8 @@ class FakeCall extends SimpleEmitter {
   }
 
   /** Имитация SDK terminate(..., shouldEmit=false): State='ended' БЕЗ события Hangup. */
-  terminateSilently(code: string): void {
-    this.emit('error', { code });
+  terminateSilently(code: string, message?: string): void {
+    this.emit('error', message ? { code, message } : { code });
     this.hangupReason = code;
     this.hangupParty = 'local';
     this.setState('ended');
@@ -188,6 +188,7 @@ vi.mock('../../src/lib/vibration', () => ({
 }));
 
 import {
+  CALL_ERROR_HINT_HOLD_MS,
   CALL_ERROR_HOLD_MS,
   useCall,
   type UseCallResult,
@@ -198,6 +199,9 @@ class FakeClient extends SimpleEmitter {
   mediaHandler = {
     setAudioSettings: vi.fn(async () => {}),
     setAudioInput: vi.fn(async () => {}),
+  };
+  callEventHandler: { calls: Map<string, FakeCall> } = {
+    calls: new Map(),
   };
 
   getMediaHandler = () => this.mediaHandler;
@@ -263,6 +267,39 @@ describe('useCall state machine', () => {
 
     act(() => {
       vi.advanceTimersByTime(CALL_ERROR_HOLD_MS);
+    });
+    expect(latest!.activeCall).toBeNull();
+  });
+
+  it('surfaces specific mic denial hint and holds screen for CALL_ERROR_HINT_HOLD_MS', async () => {
+    const client = new FakeClient();
+    renderWith(client);
+
+    const call = new FakeCall('c-mic-denied');
+    call.placeVoiceCall.mockImplementation(async () => {
+      call.setState('wait_local_media');
+      call.terminateSilently(
+        'no_user_media',
+        "Couldn't start capturing media: NotAllowedError: Permission denied",
+      );
+    });
+    nextCreatedCall = call;
+
+    await act(async () => {
+      await latest!.startCall('!dm:chat.gaziva.ru', '@petr:chat.gaziva.ru');
+    });
+
+    expect(latest!.activeCall?.phase).toBe('ended');
+    expect(latest!.activeCall?.endInfo?.text).toBe('Доступ к микрофону запрещён');
+    expect(latest!.activeCall?.endInfo?.hint).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(CALL_ERROR_HOLD_MS);
+    });
+    expect(latest!.activeCall).not.toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(CALL_ERROR_HINT_HOLD_MS - CALL_ERROR_HOLD_MS);
     });
     expect(latest!.activeCall).toBeNull();
   });
@@ -616,6 +653,17 @@ describe('useCall state machine', () => {
       });
 
       expect(incoming.answer).toHaveBeenCalledWith(true, false);
+    });
+
+    it('adopts already-ringing incoming call on cold start when Call.incoming fired during booting', async () => {
+      const client = new FakeClient();
+      const missedEventCall = new FakeCall('c-cold-start', '!dm:chat.gaziva.ru', 'ringing');
+      client.callEventHandler.calls.set(missedEventCall.callId, missedEventCall);
+
+      renderWith(client);
+
+      expect(latest!.activeCall?.callId).toBe('c-cold-start');
+      expect(latest!.activeCall?.phase).toBe('incoming');
     });
   });
 });

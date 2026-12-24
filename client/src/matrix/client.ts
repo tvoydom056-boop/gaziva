@@ -6,6 +6,7 @@ import {
 } from 'matrix-js-sdk';
 import { config } from '../config';
 import { createCryptoCallbacks } from './crypto';
+import { ensureResilientMediaHandler } from './mediaHandlerFix';
 import { CRYPTO_DB_PREFIX, SYNC_DB_NAME, type StoredSession } from './session';
 
 /**
@@ -34,6 +35,7 @@ export async function startMatrixClient(
     cryptoCallbacks: createCryptoCallbacks(() => clientRef),
   });
   clientRef = client;
+  ensureResilientMediaHandler(client);
 
   await store.startup();
 

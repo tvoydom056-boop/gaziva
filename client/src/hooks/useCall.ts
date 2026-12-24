@@ -50,6 +50,7 @@ import {
   sendCallRingEndSignal,
   sendCallRingSignal,
 } from '../matrix/callSignaling';
+import { ensureResilientMediaHandler } from '../matrix/mediaHandlerFix';
 import { CALL_RING_END_EVENT_TYPE } from '../matrix/pushRules';
 import { useCallPrefs } from './useCallPrefs';
 import { useNotificationPrefs } from './useNotificationPrefs';
@@ -58,6 +59,8 @@ import { useNotificationPrefs } from './useNotificationPrefs';
 export const CALL_END_HOLD_MS = 1500;
 /** Ошибки (нет микрофона, сбой соединения) держим дольше, чтобы их успели прочитать. */
 export const CALL_ERROR_HOLD_MS = 3000;
+/** Ошибки с пояснением действия (например, где включить микрофон) держим ещё дольше. */
+export const CALL_ERROR_HINT_HOLD_MS = 6000;
 
 const LEGACY_CALL_NOTIFICATION_TAG = 'gaziva-call';
 
@@ -358,6 +361,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       const partner = resolvePartner(client, call, fallbackPartnerId);
       const feedCleanups: Array<() => void> = [];
       let lastErrorCode: string | null = null;
+      let lastErrorMessage: string | null = null;
       let finalized = false;
 
       setActiveCall({
@@ -473,6 +477,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
           call.hangupParty === CallParty.Remote,
           wasConnectedRef.current,
           direction,
+          lastErrorMessage,
         );
         detach();
         stopMeters();
@@ -534,7 +539,11 @@ export function useCall(client: MatrixClient | null): UseCallResult {
             clearTimerRef.current = null;
             setActiveCall((prev) => (prev && prev.callId === callId ? null : prev));
           },
-          endInfo.tone === 'danger' ? CALL_ERROR_HOLD_MS : CALL_END_HOLD_MS,
+          endInfo.hint
+            ? CALL_ERROR_HINT_HOLD_MS
+            : endInfo.tone === 'danger'
+              ? CALL_ERROR_HOLD_MS
+              : CALL_END_HOLD_MS,
         );
       };
 
@@ -561,6 +570,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
 
       const onError = (err: CallError) => {
         lastErrorCode = err.code;
+        lastErrorMessage = err.message ?? null;
       };
 
       const onReplaced = (newCall: MatrixCall) => {
@@ -631,6 +641,22 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       }
     };
     client.on(CallEventHandlerEvent.Incoming, onIncoming);
+
+    // Холодный старт из push-уведомления: initialSync мог завершить обработку m.call.invite
+    // и сгенерировать Call.incoming ещё на экране 'booting', до подписки useCall.
+    // Подхватываем уже ожидающий входящий звонок из client.callEventHandler.calls.
+    const existingCalls = (
+      client as unknown as { callEventHandler?: { calls?: Map<string, MatrixCall> } }
+    ).callEventHandler?.calls;
+    if (existingCalls) {
+      for (const existing of existingCalls.values()) {
+        if (existing.state === CallState.Ringing && !existing.callHasEnded()) {
+          onIncoming(existing);
+          break;
+        }
+      }
+    }
+
     return () => {
       client.off(CallEventHandlerEvent.Incoming, onIncoming);
     };
@@ -686,6 +712,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
   // Настройки микрофона применяются сразу, в том числе посреди разговора
   useEffect(() => {
     if (!client) return;
+    ensureResilientMediaHandler(client);
     void applyMediaSettings(client, prefs, appliedSettingsRef);
   }, [client, prefs]);
 
@@ -791,6 +818,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
       if (current && !current.callHasEnded()) return;
       startingRef.current = true;
       try {
+        ensureResilientMediaHandler(client);
         const currentPrefs = getCallPrefs();
         await applyMediaSettings(client, currentPrefs, appliedSettingsRef);
 
@@ -853,6 +881,7 @@ export function useCall(client: MatrixClient | null): UseCallResult {
     const currentPrefs = getCallPrefs();
     pendingMuteRef.current = currentPrefs.joinMuted ? true : null;
     patch(call.callId, { phase: 'connecting', micMuted: currentPrefs.joinMuted });
+    ensureResilientMediaHandler(client);
     await applyMediaSettings(client, currentPrefs, appliedSettingsRef);
     try {
       await call.answer(true, false);

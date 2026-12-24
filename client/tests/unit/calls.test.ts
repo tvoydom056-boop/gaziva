@@ -141,6 +141,33 @@ describe('callUtils', () => {
     expect(describeCallEnd('invite_timeout', true, false, 'incoming').text).toBe('Пропущенный звонок');
     const noMic = describeCallEnd('no_user_media', false, false, 'outgoing');
     expect(noMic).toEqual({ text: 'Нет доступа к микрофону', tone: 'danger' });
+    const denied = describeCallEnd(
+      'no_user_media',
+      false,
+      false,
+      'outgoing',
+      "Couldn't start capturing media: NotAllowedError: Permission denied",
+    );
+    expect(denied.text).toBe('Доступ к микрофону запрещён');
+    expect(denied.hint).toContain('Сведения о приложении');
+    const notFound = describeCallEnd(
+      'no_user_media',
+      false,
+      false,
+      'outgoing',
+      "Couldn't start capturing media: NotFoundError: Requested device not found",
+    );
+    expect(notFound.text).toBe('Микрофон не найден');
+    expect(notFound.hint).toBeTruthy();
+    const busyMic = describeCallEnd(
+      'no_user_media',
+      false,
+      false,
+      'outgoing',
+      "Couldn't start capturing media: NotReadableError: Could not start audio source",
+    );
+    expect(busyMic.text).toBe('Микрофон занят или недоступен');
+    expect(busyMic.hint).toBeTruthy();
     expect(describeCallEnd('user_busy', true, false, 'outgoing').text).toBe('Собеседник занят');
     expect(describeCallEnd('something_new', true, true, 'incoming').tone).toBe('danger');
   });

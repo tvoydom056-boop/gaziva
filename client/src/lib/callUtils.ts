@@ -122,6 +122,42 @@ export function rmsBytesToLevel(samples: ArrayLike<number>): number {
 export interface CallEndInfo {
   text: string;
   tone: 'neutral' | 'danger';
+  hint?: string;
+}
+
+function describeNoUserMediaError(errorMessage?: string | null): CallEndInfo {
+  if (!errorMessage) {
+    return { text: 'Нет доступа к микрофону', tone: 'danger' };
+  }
+  if (/NotAllowedError|PermissionDeniedError|Permission dismissed/i.test(errorMessage)) {
+    return {
+      text: 'Доступ к микрофону запрещён',
+      tone: 'danger',
+      hint: 'Разрешите микрофон в настройках сайта или окна приложения (⋮ → Сведения о приложении) и позвоните снова',
+    };
+  }
+  if (/NotFoundError|DevicesNotFoundError/i.test(errorMessage)) {
+    return {
+      text: 'Микрофон не найден',
+      tone: 'danger',
+      hint: 'Проверьте подключение микрофона и настройки звука системы',
+    };
+  }
+  if (/NotReadableError|TrackStartError|AbortError/i.test(errorMessage)) {
+    return {
+      text: 'Микрофон занят или недоступен',
+      tone: 'danger',
+      hint: 'Закройте программы, использующие микрофон, или выберите другое устройство в настройках звука',
+    };
+  }
+  if (/SecurityError|reading 'getUserMedia'|not a function/i.test(errorMessage)) {
+    return {
+      text: 'Микрофон недоступен на этой странице',
+      tone: 'danger',
+      hint: 'Для звонков откройте Gaziva по защищённому адресу (HTTPS)',
+    };
+  }
+  return { text: 'Нет доступа к микрофону', tone: 'danger' };
 }
 
 /**
@@ -133,6 +169,7 @@ export function describeCallEnd(
   endedByRemote: boolean,
   wasConnected: boolean,
   direction: CallDirectionKind,
+  errorMessage?: string | null,
 ): CallEndInfo {
   switch (reason) {
     case 'user_busy':
@@ -143,7 +180,7 @@ export function describeCallEnd(
         tone: 'neutral',
       };
     case 'no_user_media':
-      return { text: 'Нет доступа к микрофону', tone: 'danger' };
+      return describeNoUserMediaError(errorMessage);
     case 'ice_failed':
       return { text: 'Не удалось установить соединение', tone: 'danger' };
     case 'answered_elsewhere':
