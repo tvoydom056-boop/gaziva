@@ -439,6 +439,10 @@ export function MeetRoomScreen({
     );
   }
 
+  const anyCameraActive =
+    (cameraOn && Boolean(localCameraStream)) ||
+    peers.some((p) => p.cameraOn && Boolean(p.cameraStream));
+
   const gridClass =
     totalParticipants <= 2
       ? 'grid-cols-1 md:grid-cols-2'
@@ -447,6 +451,15 @@ export function MeetRoomScreen({
         : totalParticipants <= 6
           ? 'grid-cols-2 md:grid-cols-3'
           : 'grid-cols-2 md:grid-cols-4';
+
+  const gridBoundsClass =
+    totalParticipants <= 2
+      ? anyCameraActive
+        ? 'max-w-[1040px] h-full max-h-[600px] md:h-[420px] md:max-h-[460px]'
+        : 'max-w-[780px] h-full max-h-[540px] md:h-[320px] md:max-h-[340px]'
+      : totalParticipants <= 4
+        ? 'max-w-[920px] h-full md:max-h-[620px]'
+        : 'max-w-[1160px] h-full md:max-h-[720px]';
 
   const avatarSize: 'md' | 'xl' | 'call' = totalParticipants > 4 ? 'xl' : 'call';
 
@@ -607,7 +620,7 @@ export function MeetRoomScreen({
             </div>
           ) : peers.length === 0 ? (
             <div className="flex-1 min-h-0 flex flex-col md:flex-row items-center justify-center gap-4 max-w-[920px] w-full mx-auto">
-              <div className="w-full md:flex-1 h-full max-h-[420px] min-h-[220px]">
+              <div className="w-full md:flex-1 h-full max-h-[340px] min-h-[220px]">
                 <ParticipantTile
                   testId="meet-tile-self"
                   id={selfId || 'self'}
@@ -658,39 +671,41 @@ export function MeetRoomScreen({
               </div>
             </div>
           ) : (
-            <div
-              className={`flex-1 min-h-0 grid ${gridClass} gap-2.5 md:gap-3.5 max-w-[1280px] w-full mx-auto`}
-            >
-              {peers.map((peer) => (
+            <div className="flex-1 min-h-0 flex items-center justify-center">
+              <div
+                className={`grid ${gridClass} ${gridBoundsClass} gap-2.5 md:gap-4 w-full mx-auto`}
+              >
+                {peers.map((peer) => (
+                  <ParticipantTile
+                    key={peer.id}
+                    testId={`meet-tile-${peer.id}`}
+                    id={peer.id}
+                    name={peer.name}
+                    displayLabel={peer.name}
+                    isHost={peer.isHost}
+                    micMuted={peer.micMuted}
+                    cameraOn={peer.cameraOn}
+                    cameraStream={peer.cameraStream}
+                    speaking={peer.speaking}
+                    connectionState={peer.connectionState}
+                    avatarSize={avatarSize}
+                  />
+                ))}
                 <ParticipantTile
-                  key={peer.id}
-                  testId={`meet-tile-${peer.id}`}
-                  id={peer.id}
-                  name={peer.name}
-                  displayLabel={peer.name}
-                  isHost={peer.isHost}
-                  micMuted={peer.micMuted}
-                  cameraOn={peer.cameraOn}
-                  cameraStream={peer.cameraStream}
-                  speaking={peer.speaking}
-                  connectionState={peer.connectionState}
+                  testId="meet-tile-self"
+                  id={selfId || 'self'}
+                  name={selfName || 'Вы'}
+                  displayLabel="Вы"
+                  isSelf
+                  isHost={isHost}
+                  micMuted={micMuted}
+                  cameraOn={cameraOn}
+                  cameraStream={localCameraStream}
+                  speaking={localSpeaking}
                   avatarSize={avatarSize}
+                  screenPreviewStream={screenOn ? localScreenStream : null}
                 />
-              ))}
-              <ParticipantTile
-                testId="meet-tile-self"
-                id={selfId || 'self'}
-                name={selfName || 'Вы'}
-                displayLabel="Вы"
-                isSelf
-                isHost={isHost}
-                micMuted={micMuted}
-                cameraOn={cameraOn}
-                cameraStream={localCameraStream}
-                speaking={localSpeaking}
-                avatarSize={avatarSize}
-                screenPreviewStream={screenOn ? localScreenStream : null}
-              />
+              </div>
             </div>
           )}
         </main>
