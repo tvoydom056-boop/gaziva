@@ -57,6 +57,19 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['@matrix-org/matrix-sdk-crypto-wasm'],
   },
+  ...(process.env.VITE_DEV_API_PROXY
+    ? {
+        server: {
+          proxy: {
+            '/api': {
+              target: process.env.VITE_DEV_API_PROXY,
+              changeOrigin: true,
+              ws: true,
+            },
+          },
+        },
+      }
+    : {}),
   build: {
     target: 'es2022',
     sourcemap: false,
@@ -64,6 +77,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (
+            id.includes('vite/preload-helper') ||
             id.includes('node_modules/react/') ||
             id.includes('node_modules/react-dom/') ||
             id.includes('node_modules/scheduler/')

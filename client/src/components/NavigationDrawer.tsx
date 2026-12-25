@@ -19,6 +19,7 @@ export interface NavigationDrawerProps {
   onOpenSaved: () => void;
   onOpenNewGroup: () => void;
   onOpenInviteFriend: () => void;
+  onOpenMeet?: () => void;
   onOpenSettings: () => void;
 }
 
@@ -32,6 +33,7 @@ export function NavigationDrawer({
   onOpenSaved,
   onOpenNewGroup,
   onOpenInviteFriend,
+  onOpenMeet,
   onOpenSettings,
 }: NavigationDrawerProps) {
   const [copiedProfileLink, setCopiedProfileLink] = useState(false);
@@ -210,6 +212,23 @@ export function NavigationDrawer({
             </span>
             <span>Пригласить друга</span>
           </button>
+
+          {onOpenMeet && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenMeet();
+              }}
+              data-testid="drawer-meet-link"
+              className="w-full h-12 px-4 rounded-xl flex items-center gap-3.5 text-left text-[15px] font-medium text-text-primary hover:bg-surface-elevated transition-colors cursor-pointer"
+            >
+              <span className="text-[18px] leading-none" aria-hidden="true">
+                📹
+              </span>
+              <span>Звонок по ссылке</span>
+            </button>
+          )}
 
           <div className="my-2 border-t border-border-subtle" />
 

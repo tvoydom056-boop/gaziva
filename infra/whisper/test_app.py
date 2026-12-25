@@ -117,6 +117,35 @@ def _install_stdlib_shims() -> None:
 
                 return decorator
 
+            def websocket(self, path: str) -> Any:
+                def decorator(fn: Any) -> Any:
+                    self.routes[("WS", path)] = fn
+                    return fn
+
+                return decorator
+
+        class WebSocketDisconnect(Exception):
+            def __init__(self, code: int = 1000, reason: str = "") -> None:
+                super().__init__(reason)
+                self.code = code
+                self.reason = reason
+
+        class WebSocket:
+            def __init__(self, query_params: Optional[dict[str, str]] = None) -> None:
+                self.query_params = dict(query_params or {})
+
+            async def accept(self) -> None:
+                return None
+
+            async def receive_text(self) -> str:
+                raise WebSocketDisconnect(code=1000)
+
+            async def send_json(self, data: Any) -> None:
+                return None
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                return None
+
         class Request:
             def __init__(
                 self,
@@ -162,6 +191,8 @@ def _install_stdlib_shims() -> None:
         fastapi_mod.Header = Header  # type: ignore[attr-defined]
         fastapi_mod.Query = Query  # type: ignore[attr-defined]
         fastapi_mod.Request = Request  # type: ignore[attr-defined]
+        fastapi_mod.WebSocket = WebSocket  # type: ignore[attr-defined]
+        fastapi_mod.WebSocketDisconnect = WebSocketDisconnect  # type: ignore[attr-defined]
         sys.modules["fastapi"] = fastapi_mod
 
 

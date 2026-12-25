@@ -91,9 +91,13 @@ import { LoginPage } from './pages/Login';
 import { OtherTabPage } from './pages/OtherTab';
 import { SetupPage } from './pages/Setup';
 
+import type { MeetEmbeddedState } from './pages/MeetPage';
 const LazySettingsPage = lazy(() => import('./pages/Settings'));
 const LazyNewChatModal = lazy(() => import('./components/NewChatModal'));
 const LazyInviteModal = lazy(() => import('./components/InviteModal'));
+const LazyMeetModal = lazy(() => import('./components/meet/MeetModal'));
+const LazyMeetPage = lazy(() => import('./pages/MeetPage'));
+const LazyMeetMiniBar = lazy(() => import('./components/meet/MeetMiniBar'));
 
 type AppScreen =
   | 'checking-lock'
@@ -202,6 +206,13 @@ export function App() {
     'direct' | 'group'
   >('direct');
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [meetModalOpen, setMeetModalOpen] = useState(false);
+  const [activeMeetRoom, setActiveMeetRoom] = useState<{
+    code: string;
+    title: string;
+    minimized: boolean;
+  } | null>(null);
+  const [meetMiniState, setMeetMiniState] = useState<MeetEmbeddedState | null>(null);
   const [leaveTargetRoomId, setLeaveTargetRoomId] = useState<string | null>(null);
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [callMinimized, setCallMinimized] = useState(false);
@@ -278,6 +289,33 @@ export function App() {
     setCallMinimized(false);
   }, []);
 
+  const handleOpenMeetModal = useCallback(() => {
+    setMeetModalOpen(true);
+  }, []);
+
+  const handleJoinMeetRoom = useCallback((code: string, title: string) => {
+    setMeetModalOpen(false);
+    setMeetMiniState(null);
+    setActiveMeetRoom({ code, title, minimized: false });
+  }, []);
+
+  const handleMinimizeMeet = useCallback(() => {
+    setActiveMeetRoom((prev) => (prev ? { ...prev, minimized: true } : prev));
+  }, []);
+
+  const handleExpandMeet = useCallback(() => {
+    setActiveMeetRoom((prev) => (prev ? { ...prev, minimized: false } : prev));
+  }, []);
+
+  const handleExitMeet = useCallback(() => {
+    setActiveMeetRoom(null);
+    setMeetMiniState(null);
+  }, []);
+
+  const handleMeetStateChange = useCallback((next: MeetEmbeddedState) => {
+    setMeetMiniState(next);
+  }, []);
+
   const loadMyProfile = useCallback(async (activeClient: MatrixClient) => {
     const uid = activeClient.getUserId();
     if (!uid) return;
@@ -306,6 +344,9 @@ export function App() {
     setDrawerOpen(false);
     setNewChatOpen(false);
     setInviteModalOpen(false);
+    setMeetModalOpen(false);
+    setActiveMeetRoom(null);
+    setMeetMiniState(null);
     setPushStatus(null);
     setPushPromptBusy(false);
     setPushPromptError(null);
@@ -997,20 +1038,42 @@ export function App() {
     calls.activeCall !== null &&
     calls.activeCall.phase !== 'incoming' &&
     callMinimized;
+  const showMeetMiniBar = Boolean(activeMeetRoom?.minimized && meetMiniState);
 
   return (
     <AppShell
       variant="workspace"
       unreadCount={roomsState.totalUnread}
       topBanner={
-        showCallMiniBar && calls.activeCall ? (
-          <CallMiniBar
-            call={calls.activeCall}
-            onExpand={handleExpandCall}
-            onToggleMic={() => void calls.toggleMic()}
-            onStopScreenshare={() => void calls.toggleScreenshare()}
-            onHangup={calls.hangup}
-          />
+        showCallMiniBar || showMeetMiniBar ? (
+          <div className="shrink-0 flex flex-col">
+            {showCallMiniBar && calls.activeCall && (
+              <CallMiniBar
+                call={calls.activeCall}
+                onExpand={handleExpandCall}
+                onToggleMic={() => void calls.toggleMic()}
+                onStopScreenshare={() => void calls.toggleScreenshare()}
+                onHangup={calls.hangup}
+              />
+            )}
+            {showMeetMiniBar && meetMiniState && activeMeetRoom && (
+              <Suspense fallback={null}>
+                <LazyMeetMiniBar
+                  roomTitle={meetMiniState.roomTitle || activeMeetRoom.title}
+                  participantCount={meetMiniState.participantCount}
+                  connectedAt={meetMiniState.connectedAt}
+                  micMuted={meetMiniState.micMuted}
+                  phase={meetMiniState.phase}
+                  onExpand={handleExpandMeet}
+                  onToggleMic={meetMiniState.toggleMic}
+                  onHangup={() => {
+                    meetMiniState.leave();
+                    handleExitMeet();
+                  }}
+                />
+              </Suspense>
+            )}
+          </div>
         ) : !pushPromptDismissed && pushStatus ? (
           <PushPromptBanner
             push={pushStatus}
@@ -1053,6 +1116,7 @@ export function App() {
           onDeclineInvite={handleDeclineInvite}
           onOpenNewChat={handleOpenNewDirectChat}
           onOpenDrawer={handleOpenDrawer}
+          onOpenMeet={handleOpenMeetModal}
           onTogglePin={handleTogglePin}
           onToggleMute={handleToggleMute}
           onSetRoomMute={handleSetRoomMute}
@@ -1089,6 +1153,7 @@ export function App() {
               }}
               onProfileUpdated={() => void loadMyProfile(client)}
               onOpenInviteModal={() => setInviteModalOpen(true)}
+              onOpenMeetModal={handleOpenMeetModal}
               onBack={() => setSettingsOpen(false)}
               onLogout={() => teardownToLogin(null)}
             />
@@ -1143,6 +1208,7 @@ export function App() {
           setNewChatOpen(true);
         }}
         onOpenInviteFriend={() => setInviteModalOpen(true)}
+        onOpenMeet={handleOpenMeetModal}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -1175,6 +1241,33 @@ export function App() {
             open={inviteModalOpen}
             client={client}
             onClose={() => setInviteModalOpen(false)}
+          />
+        )}
+      </Suspense>
+
+      <Suspense fallback={null}>
+        {meetModalOpen && (
+          <LazyMeetModal
+            open={meetModalOpen}
+            accessToken={client.getAccessToken() ?? null}
+            onClose={() => setMeetModalOpen(false)}
+            onJoinRoom={handleJoinMeetRoom}
+          />
+        )}
+      </Suspense>
+
+      <Suspense fallback={null}>
+        {activeMeetRoom && (
+          <LazyMeetPage
+            code={activeMeetRoom.code}
+            embeddedHost={{
+              accessToken: client.getAccessToken() ?? '',
+              displayName: myDisplayName || 'Gaziva',
+              minimized: activeMeetRoom.minimized,
+              onMinimize: handleMinimizeMeet,
+              onExit: handleExitMeet,
+              onStateChange: handleMeetStateChange,
+            }}
           />
         )}
       </Suspense>

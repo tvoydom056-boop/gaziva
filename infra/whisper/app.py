@@ -16,11 +16,19 @@ import tempfile
 import threading
 import time
 import unicodedata
+from pathlib import Path
+import sys
 from typing import Any, Optional
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import meet  # noqa: E402
 
 logger = logging.getLogger("gaziva.whisper")
 if not logger.handlers:
@@ -101,6 +109,9 @@ class SlidingWindowRateLimiter:
 _register_rate_limiter = SlidingWindowRateLimiter()
 _preview_rate_limiter = SlidingWindowRateLimiter()
 _push_test_rate_limiter = SlidingWindowRateLimiter()
+_meet_preview_rate_limiter = SlidingWindowRateLimiter()
+_meet_join_rate_limiter = SlidingWindowRateLimiter()
+_meet_ice_rate_limiter = SlidingWindowRateLimiter()
 
 _active_push_tests: dict[str, asyncio.Task[Any]] = {}
 _active_push_test_rooms: dict[str, str] = {}
@@ -110,6 +121,9 @@ def reset_rate_limiters() -> None:
     _register_rate_limiter.reset()
     _preview_rate_limiter.reset()
     _push_test_rate_limiter.reset()
+    _meet_preview_rate_limiter.reset()
+    _meet_join_rate_limiter.reset()
+    _meet_ice_rate_limiter.reset()
 
 
 def get_synapse_internal_url() -> str:
@@ -153,6 +167,30 @@ def get_register_rate_limit_per_min() -> int:
 def get_preview_rate_limit_per_min() -> int:
     try:
         value = int(os.environ.get("PREVIEW_RATE_LIMIT_PER_MIN", "20"))
+        return max(1, value)
+    except ValueError:
+        return 20
+
+
+def get_meet_preview_rate_limit_per_min() -> int:
+    try:
+        value = int(os.environ.get("MEET_PREVIEW_RATE_LIMIT_PER_MIN", "30"))
+        return max(1, value)
+    except ValueError:
+        return 30
+
+
+def get_meet_join_rate_limit_per_min() -> int:
+    try:
+        value = int(os.environ.get("MEET_JOIN_RATE_LIMIT_PER_MIN", "15"))
+        return max(1, value)
+    except ValueError:
+        return 15
+
+
+def get_meet_ice_rate_limit_per_min() -> int:
+    try:
+        value = int(os.environ.get("MEET_ICE_RATE_LIMIT_PER_MIN", "20"))
         return max(1, value)
     except ValueError:
         return 20
@@ -781,6 +819,272 @@ app = FastAPI(title="Gaziva API", docs_url=None, redoc_url=None, openapi_url=Non
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+class _FastAPIMeetSocket:
+    def __init__(self, websocket: WebSocket) -> None:
+        self._ws = websocket
+
+    async def accept(self) -> None:
+        await self._ws.accept()
+
+    async def receive_text(self) -> str:
+        return await self._ws.receive_text()
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        await self._ws.send_json(payload)
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        await self._ws.close(code=code, reason=reason)
+
+
+@app.post("/api/meet")
+async def create_meet_room(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    token = _extract_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    user_id, display_name = await authenticate_synapse_user(token, fetch_display_name=True)
+
+    payload = await _read_json_object(request, allow_empty=True)
+    raw_title = payload.get("title")
+    if raw_title is not None and not isinstance(raw_title, str):
+        raise HTTPException(status_code=400, detail="Invalid title")
+    title = meet.sanitize_meet_title(raw_title, display_name)
+
+    raw_expires_days = payload.get("expires_days")
+    now = int(time.time())
+    if raw_expires_days is None or (not isinstance(raw_expires_days, bool) and raw_expires_days == 0):
+        expires_at = 0
+    else:
+        expires_days = _parse_bounded_int(
+            raw_expires_days,
+            default=0,
+            min_val=1,
+            max_val=meet.MAX_MEET_EXPIRES_DAYS,
+            field_name="expires_days",
+        )
+        expires_at = now + expires_days * 86400
+
+    code = meet.generate_meet_code()
+    row = await asyncio.to_thread(
+        meet.db_create_meet_room,
+        get_invites_db_path(),
+        code=code,
+        title=title,
+        created_by=user_id,
+        created_by_name=display_name,
+        created_at=now,
+        expires_at=expires_at,
+    )
+    return meet.format_meet_room_row(
+        row,
+        get_domain(),
+        active_count=0,
+        participant_names=[],
+        include_creator_id=True,
+    )
+
+
+@app.get("/api/meet")
+async def list_meet_rooms(
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, list[dict[str, Any]]]:
+    token = _extract_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    user_id, _ = await authenticate_synapse_user(token, fetch_display_name=False)
+    rows = await asyncio.to_thread(meet.db_list_meet_rooms, get_invites_db_path(), user_id)
+    domain = get_domain()
+    formatted: list[dict[str, Any]] = []
+    for row in rows:
+        active_count, names = meet.meet_hub.get_room_stats(str(row["code"]))
+        formatted.append(
+            meet.format_meet_room_row(
+                row,
+                domain,
+                active_count=active_count,
+                participant_names=names,
+                include_creator_id=True,
+            )
+        )
+    return {"rooms": formatted}
+
+
+@app.delete("/api/meet/{code}")
+async def delete_meet_room(
+    code: str,
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    token = _extract_bearer_token(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    user_id, _ = await authenticate_synapse_user(token, fetch_display_name=False)
+
+    if not meet.MEET_CODE_RE.fullmatch(code):
+        raise HTTPException(status_code=404, detail="Meet room not found")
+
+    result = await asyncio.to_thread(meet.db_revoke_meet_room, get_invites_db_path(), code, user_id)
+    if result == "not_found":
+        raise HTTPException(status_code=404, detail="Meet room not found")
+    if result == "forbidden":
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    await meet.meet_hub.close_room(code, reason="Встреча завершена организатором")
+    return {"ok": True, "code": code}
+
+
+@app.get("/api/meet/{code}")
+async def preview_meet_room(code: str, request: Request) -> dict[str, Any]:
+    client_ip = _extract_client_ip(request)
+    if not _meet_preview_rate_limiter.allow(client_ip, get_meet_preview_rate_limit_per_min()):
+        raise HTTPException(status_code=429, detail="Too Many Requests")
+
+    if not meet.MEET_CODE_RE.fullmatch(code):
+        raise HTTPException(status_code=404, detail="Meet room not found")
+
+    row = await asyncio.to_thread(meet.db_get_meet_room, get_invites_db_path(), code)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Meet room not found")
+    if not meet.is_meet_room_active(row):
+        raise HTTPException(status_code=410, detail="Meet room is expired or closed")
+
+    active_count, _participant_names = meet.meet_hub.get_room_stats(code)
+    return {
+        "valid": True,
+        "code": str(row["code"]),
+        "title": str(row["title"]),
+        "host_name": str(row["created_by_name"]),
+        "created_at": int(row["created_at"]),
+        "expires_at": int(row["expires_at"]),
+        "active_count": active_count,
+        "max_participants": meet.MAX_MEET_PARTICIPANTS,
+        "participants": meet.meet_hub.list_public_participants(code),
+    }
+
+
+@app.post("/api/meet/{code}/join")
+async def join_meet_room(
+    code: str,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    client_ip = _extract_client_ip(request)
+    if not _meet_join_rate_limiter.allow(client_ip, get_meet_join_rate_limit_per_min()):
+        raise HTTPException(status_code=429, detail="Too Many Requests")
+
+    if not meet.MEET_CODE_RE.fullmatch(code):
+        raise HTTPException(status_code=404, detail="Meet room not found")
+
+    row = await asyncio.to_thread(meet.db_get_meet_room, get_invites_db_path(), code)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Meet room not found")
+    if not meet.is_meet_room_active(row):
+        raise HTTPException(status_code=410, detail="Meet room is expired or closed")
+
+    payload = await _read_json_object(request, allow_empty=True)
+    raw_display_name = payload.get("display_name")
+    if raw_display_name is not None and not isinstance(raw_display_name, str):
+        raise HTTPException(status_code=400, detail="Invalid display_name")
+
+    raw_reconnect_token = payload.get("reconnect_token")
+    if raw_reconnect_token is not None and not isinstance(raw_reconnect_token, str):
+        raise HTTPException(status_code=400, detail="Invalid reconnect_token")
+    reconnect_token = raw_reconnect_token.strip() if isinstance(raw_reconnect_token, str) and raw_reconnect_token.strip() else None
+
+    is_host = False
+    profile_display_name: Optional[str] = None
+    bearer = _extract_bearer_token(authorization)
+    if bearer:
+        try:
+            uid, fetched_name = await authenticate_synapse_user(bearer, fetch_display_name=True)
+            is_host = uid == str(row["created_by"])
+            profile_display_name = fetched_name
+        except Exception:
+            is_host = False
+            profile_display_name = None
+
+    fallback_name = profile_display_name or "Гость"
+    clean_name = meet.sanitize_meet_name(raw_display_name, fallback=fallback_name)
+
+    try:
+        session = meet.meet_hub.register_session(
+            code,
+            display_name=clean_name,
+            is_host=is_host,
+            reconnect_token=reconnect_token,
+            room_title=str(row["title"]),
+            host_name=str(row["created_by_name"]),
+        )
+    except meet.MeetRoomFullError:
+        raise HTTPException(status_code=409, detail="Комната заполнена") from None
+
+    ice_servers, ice_ttl = meet.generate_meet_ice_servers(
+        session.participant_id,
+        domain=get_domain(),
+    )
+    return {
+        "code": str(row["code"]),
+        "title": str(row["title"]),
+        "host_name": str(row["created_by_name"]),
+        "participant_id": session.participant_id,
+        "display_name": session.name,
+        "is_host": session.is_host,
+        "session_token": session.session_token,
+        "ice_servers": ice_servers,
+        "ice_ttl": ice_ttl,
+    }
+
+
+@app.post("/api/meet/{code}/ice")
+async def refresh_meet_ice(
+    code: str,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    client_ip = _extract_client_ip(request)
+    if not _meet_ice_rate_limiter.allow(client_ip, get_meet_ice_rate_limit_per_min()):
+        raise HTTPException(status_code=429, detail="Too Many Requests")
+
+    session_token = _extract_bearer_token(authorization)
+    if not session_token:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    if not meet.MEET_CODE_RE.fullmatch(code):
+        raise HTTPException(status_code=404, detail="Meet room not found")
+
+    row = await asyncio.to_thread(meet.db_get_meet_room, get_invites_db_path(), code)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Meet room not found")
+    if not meet.is_meet_room_active(row):
+        raise HTTPException(status_code=410, detail="Meet room is expired or closed")
+
+    session = meet.meet_hub.validate_session(code, session_token)
+    if session is None:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    ice_servers, ice_ttl = meet.generate_meet_ice_servers(
+        session.participant_id,
+        domain=get_domain(),
+    )
+    return {"ice_servers": ice_servers, "ice_ttl": ice_ttl}
+
+
+@app.websocket("/api/meet/{code}/ws")
+async def meet_websocket(websocket: WebSocket, code: str) -> None:
+    query_params = getattr(websocket, "query_params", {}) or {}
+    token = query_params.get("token") if hasattr(query_params, "get") else None
+    await meet.meet_hub.serve_socket(
+        code,
+        token if isinstance(token, str) else None,
+        _FastAPIMeetSocket(websocket),
+        get_invites_db_path(),
+    )
 
 
 @app.post("/api/invites")

@@ -47,6 +47,7 @@ interface ChatListProps {
   onDeclineInvite: (roomId: string) => Promise<void> | void;
   onOpenNewChat: () => void;
   onOpenDrawer?: () => void;
+  onOpenMeet?: () => void;
   onTogglePin?: (roomId: string) => void;
   onToggleMute?: (roomId: string) => void;
   onSetRoomMute?: (roomId: string, muteUntil: number | null) => void;
@@ -663,6 +664,7 @@ export function ChatList({
   onDeclineInvite,
   onOpenNewChat,
   onOpenDrawer,
+  onOpenMeet,
   onTogglePin,
   onToggleMute,
   onSetRoomMute,
@@ -838,6 +840,31 @@ export function ChatList({
                 </button>
               )}
             </div>
+          )}
+
+          {!compact && onOpenMeet && (
+            <button
+              type="button"
+              onClick={onOpenMeet}
+              aria-label="Звонок по ссылке"
+              title="Звонок по ссылке"
+              data-testid="chatlist-meet-button"
+              className="shrink-0 w-10 h-10 rounded-full flex items-center justify-center text-text-secondary hover:text-accent-text hover:bg-surface-elevated transition-colors cursor-pointer"
+            >
+              <svg
+                className="w-5 h-5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M23 7l-7 5 7 5V7z" />
+                <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+              </svg>
+            </button>
           )}
         </div>
       </header>

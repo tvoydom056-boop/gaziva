@@ -14,7 +14,7 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY --chown=app:app app.py /app/app.py
+COPY --chown=app:app app.py meet.py /app/
 
 EXPOSE 8009
 

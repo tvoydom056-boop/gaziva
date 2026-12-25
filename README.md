@@ -16,6 +16,7 @@
 - **Аудиозвонки 1:1 и демонстрация экрана:** кнопка трубки в шапке личного чата. Сигнализация — события Matrix `m.call.*` (включая `m.call.negotiate` для подключения экрана), зашифрованные Megolm как обычные сообщения; голос и видео идут напрямую по WebRTC (DTLS-SRTP), а если прямое соединение невозможно (NAT мобильных сетей) — через свой TURN-сервер coturn (сервер видит только зашифрованный SRTP). Публичные STUN/TURN (`turn.matrix.org`) не используются. TURN-учётки временные (1 ч), выдаются Synapse только авторизованным пользователям, релей во внутренние сети запрещён (`denied-peer-ip`). Настройки микрофона/динамика хранятся локально в браузере.
   - *Демонстрация экрана:* запускается кнопкой «Экран» во время активного звонка только с компьютера (передаётся только видео без системного звука, чтобы исключить эхо); просмотр чужого экрана работает и на десктопе, и на телефоне, включая полноэкранный режим и работу при свёрнутом в чат звонке.
   - *Ограничения и сеть:* домен `DOMAIN` должен указывать напрямую на сервер (проксирование через Cloudflare ломает `turn:${DOMAIN}:3478`); за облачным NAT нужно раскомментировать `external-ip` и `denied-peer-ip=<PUBLIC_IP>` в `infra/coturn/turnserver.conf`; в строгих корпоративных сетях, где закрыт порт 3478 (нет TURNS/443), звонок может не соединиться. На свежей вкладке без клика браузер может заблокировать звук рингтона (autoplay policy), а в свёрнутой PWA на iOS фоновые звонки не звенят — приходит только обезличенный Web Push.
+- **Звонки по ссылке (Телемост):** авторизованные пользователи могут создавать ссылки-комнаты `https://<DOMAIN>/?meet=<code>` (до 8 участников, срок жизни по умолчанию бессрочный до ручного отзыва организатором или опционально 1–365 дней). Гости подключаются по ссылке без аккаунта Matrix (не раскрывается `created_by` организатора). Сигнализация WebRTC и временный чат (история до 50 сообщений) работают через WebSocket `/api/meet/{code}/ws` только в оперативной памяти: при отключении последнего участника чат мгновенно стирается, сообщения, токены, SDP и имена не пишутся в БД и логи. Временные TURN-учётки (24 ч) генерируются по `TURN_SHARED_SECRET` (HMAC-SHA1, формат coturn `use-auth-secret`) и обновляются через `POST /api/meet/{code}/ice`. CSP разрешает WebSocket только к своему домену (`connect-src 'self' wss://<DOMAIN>`).
 
 ---
 
@@ -39,8 +40,10 @@ gaziva/
 │  ├─ whisper/
 │  │  ├─ Dockerfile                  # Python 3.11-slim + ffmpeg, непривилегированный пользователь app (uid 1000)
 │  │  ├─ requirements.txt            # FastAPI, uvicorn, python-multipart, httpx, faster-whisper
-│  │  ├─ app.py                      # POST /api/transcribe с проверкой Synapse whoami и tmpfs cleanup
-│  │  └─ test_app.py                 # 6+ unit-тестов безопасности и жизненного цикла временных файлов
+│  │  ├─ app.py                      # API: /api/transcribe, /api/invites, /api/register, /api/push-test, /api/meet
+│  │  ├─ meet.py                     # Логика Gaziva Telemost (SQLite meet_rooms, TURN HMAC, RAM-хаб WebSocket)
+│  │  ├─ test_app.py                 # Unit-тесты безопасности, инвайтов, push-test и временных файлов
+│  │  └─ test_meet.py                # Unit-тесты Telemost (комнаты, ICE, слоты, WebSocket-хаб, очистка чата)
 │  ├─ synapse/
 │  │  ├─ homeserver.yaml.template    # Шаблон конфигурации закрытого Synapse (max_upload_size: 50M)
 │  │  └─ log.config                  # Логирование уровня WARNING
@@ -72,8 +75,8 @@ npm.cmd run test           # unit-тесты (Vitest)
 npm.cmd run build          # production-сборка в client/dist (включая .wasm и sw.js)
 npx.cmd playwright test    # e2e-сценарии (два браузерных контекста)
 
-# Unit-тесты сервиса Whisper (из корня репозитория)
-python -X utf8 -m unittest -v infra/whisper/test_app.py
+# Unit-тесты сервиса Whisper и Telemost (из корня репозитория)
+python -X utf8 -m unittest discover -s infra/whisper -p "test_*.py" -v
 ```
 
 ---

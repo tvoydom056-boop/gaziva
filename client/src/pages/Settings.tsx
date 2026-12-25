@@ -77,6 +77,7 @@ export interface SettingsPageProps {
   onInstallPwa?: () => Promise<void> | void;
   onProfileUpdated?: () => void;
   onOpenInviteModal?: () => void;
+  onOpenMeetModal?: () => void;
   /** Optional static data for dev preview harness */
   previewData?: SettingsViewData;
   initialRecoveryOpen?: boolean;
@@ -102,6 +103,7 @@ export function SettingsPage({
   onInstallPwa,
   onProfileUpdated,
   onOpenInviteModal,
+  onOpenMeetModal,
   previewData,
   initialRecoveryOpen = false,
 }: SettingsPageProps) {
@@ -650,6 +652,17 @@ export function SettingsPage({
                 className="min-h-11 px-3.5 rounded-xl bg-accent-soft border border-accent-solid/45 text-[13px] font-semibold text-accent-text hover:text-text-primary transition-colors cursor-pointer"
               >
                 🤝 Пригласить друга
+              </button>
+            )}
+
+            {onOpenMeetModal && (
+              <button
+                type="button"
+                onClick={onOpenMeetModal}
+                data-testid="settings-open-meet-modal"
+                className="sm:col-span-2 min-h-11 px-3.5 rounded-xl bg-surface-elevated border border-border-default text-[13px] font-semibold text-text-primary hover:bg-canvas transition-colors cursor-pointer"
+              >
+                📹 Создать звонок по ссылке
               </button>
             )}
           </div>

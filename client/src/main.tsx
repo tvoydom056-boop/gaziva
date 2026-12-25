@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App';
+import { parseMeetLocation } from './lib/meetLinks';
 import { initTheme } from './lib/theme';
 import './index.css';
 
@@ -26,6 +26,19 @@ async function mount() {
     return;
   }
 
+  // Standalone Gaziva Telemost route — never downloads matrix-js-sdk or Crypto WASM
+  const meetCode = parseMeetLocation(window.location);
+  if (meetCode) {
+    const { MeetPage } = await import('./pages/MeetPage');
+    createRoot(rootEl!).render(
+      <StrictMode>
+        <MeetPage code={meetCode} />
+      </StrictMode>,
+    );
+    return;
+  }
+
+  const { App } = await import('./App');
   createRoot(rootEl!).render(
     <StrictMode>
       <App />

@@ -8,6 +8,9 @@ import { ChatHeader, type GroupMemberEntry } from '../components/ChatHeader';
 import { ChatInfoDrawer } from '../components/ChatInfoDrawer';
 import { ChatList } from '../components/ChatList';
 import { InviteModal } from '../components/InviteModal';
+import { MeetLobby } from '../components/meet/MeetLobby';
+import { MeetModal } from '../components/meet/MeetModal';
+import { MeetRoomScreen } from '../components/meet/MeetRoomScreen';
 import { Lightbox, type LightboxImageData } from '../components/Lightbox';
 import { MessageInput } from '../components/MessageInput';
 import { MessageList } from '../components/MessageList';
@@ -19,6 +22,8 @@ import { useSidebarResize } from '../hooks/useSidebarResize';
 import type { CallPhase } from '../lib/callUtils';
 import { applyTheme, isValidTheme, type ThemeId } from '../lib/theme';
 import type { TimelineMessage } from '../lib/timelineAggregator';
+import type { MeetChatMessage, MeetRoomPreview, MeetRoomRecord } from '../lib/meetApi';
+import type { MeetPeerView } from '../hooks/useMeetRoom';
 import type { InviteRecord } from '../matrix/invites';
 import type { ChatListItem, InviteListItem } from '../matrix/rooms';
 import { InviteRegisterPage } from '../pages/InviteRegister';
@@ -599,6 +604,91 @@ const SAMPLE_INVITE_RECORDS: InviteRecord[] = [
   },
 ];
 
+const SAMPLE_MEET_ROOMS: MeetRoomRecord[] = [
+  {
+    code: 'meet_9x4kP2m',
+    url: 'https://chat.gaziva.ru/?meet=meet_9x4kP2m',
+    title: 'Поболтать с друзьями',
+    createdBy: '@ivan:chat.gaziva.ru',
+    createdByName: 'Иван',
+    createdAt: Math.floor((NOW - 10 * 60 * 1000) / 1000),
+    expiresAt: 0,
+    activeParticipants: 2,
+    participantNames: ['Иван', 'Максим'],
+    revoked: false,
+  },
+  {
+    code: 'meet_3rTb8wQ',
+    url: 'https://chat.gaziva.ru/?meet=meet_3rTb8wQ',
+    title: 'Планирование поездки на Алтай',
+    createdBy: '@ivan:chat.gaziva.ru',
+    createdByName: 'Иван',
+    createdAt: Math.floor((NOW - 2 * 60 * 60 * 1000) / 1000),
+    expiresAt: Math.floor((NOW + 7 * 24 * 60 * 60 * 1000) / 1000),
+    activeParticipants: 0,
+    participantNames: [],
+    revoked: false,
+  },
+];
+
+const SAMPLE_MEET_PREVIEW: MeetRoomPreview = {
+  valid: true,
+  code: 'meet_9x4kP2m',
+  title: 'Поболтать с друзьями',
+  hostName: 'Иван',
+  createdAt: Math.floor((NOW - 10 * 60 * 1000) / 1000),
+  expiresAt: 0,
+  maxParticipants: 8,
+  participants: [
+    {
+      id: 'peer-ivan',
+      name: 'Иван',
+      isHost: true,
+      joinedAt: Math.floor((NOW - 8 * 60 * 1000) / 1000),
+      media: {
+        micMuted: false,
+        cameraOn: false,
+        screenOn: false,
+        cameraStreamId: null,
+        screenStreamId: null,
+      },
+    },
+  ],
+};
+
+const SAMPLE_MEET_PEERS: MeetPeerView[] = [
+  {
+    id: 'peer-maxim',
+    name: 'Максим',
+    isHost: false,
+    connectionState: 'connected',
+    micMuted: false,
+    cameraOn: false,
+    screenOn: false,
+    speaking: true,
+    audioStream: null,
+    cameraStream: null,
+    screenStream: null,
+  },
+];
+
+const SAMPLE_MEET_MESSAGES: MeetChatMessage[] = [
+  {
+    id: 'm1',
+    senderId: 'peer-maxim',
+    senderName: 'Максим',
+    text: 'Привет! Вот маршрут на выходные https://example.com/altai',
+    ts: NOW - 3 * 60 * 1000,
+  },
+  {
+    id: 'm2',
+    senderId: 'self-ivan',
+    senderName: 'Иван',
+    text: 'Отлично, сейчас открою и гляну 👍',
+    ts: NOW - 1 * 60 * 1000,
+  },
+];
+
 const SAMPLE_SETTINGS: SettingsViewData = {
   userId: '@ivan:chat.gaziva.ru',
   deviceId: 'GZVA7K2P9Q',
@@ -762,6 +852,8 @@ export function PreviewHarness() {
   const [prefs, setPrefs] = useState<ChatPrefs>(SAMPLE_CHAT_PREFS);
   const [drawerOpen, setDrawerOpen] = useState(view === 'drawer');
   const [inviteOpen, setInviteOpen] = useState(view === 'invite-modal');
+  const [meetModalOpen, setMeetModalOpen] = useState(view === 'meet-modal');
+  const [meetChatOpen, setMeetChatOpen] = useState(view === 'meet-room-chat');
   const sidebar = useSidebarResize();
   const needsMockScreen =
     view === 'call-screenshare-remote' ||
@@ -858,6 +950,59 @@ export function PreviewHarness() {
 
   if (view === 'other-tab') {
     return <OtherTabPage onRetry={() => {}} />;
+  }
+
+  if (view === 'meet-lobby') {
+    return (
+      <MeetLobby
+        code="meet_9x4kP2m"
+        preview={SAMPLE_MEET_PREVIEW}
+        loading={false}
+        defaultName="Максим"
+        previewMode
+        onJoin={() => {}}
+      />
+    );
+  }
+
+  if (view === 'meet-room' || view === 'meet-room-chat') {
+    return (
+      <MeetRoomScreen
+        code="meet_9x4kP2m"
+        phase="connected"
+        roomTitle="Поболтать с друзьями"
+        hostName="Иван"
+        selfId="self-ivan"
+        selfName="Иван"
+        isHost
+        connectedAt={NOW - 125_000}
+        micMuted={false}
+        micAvailable
+        micWarning={null}
+        cameraOn={false}
+        screenOn={false}
+        localSpeaking={false}
+        localAudioStream={null}
+        localCameraStream={null}
+        localScreenStream={null}
+        peers={SAMPLE_MEET_PEERS}
+        messages={SAMPLE_MEET_MESSAGES}
+        unreadChatCount={meetChatOpen ? 0 : 1}
+        chatOpen={meetChatOpen}
+        endReason={null}
+        error={null}
+        previewNow={NOW}
+        screenShareSupported
+        onToggleMic={() => {}}
+        onToggleCamera={() => {}}
+        onToggleScreenshare={() => {}}
+        onSetChatOpen={setMeetChatOpen}
+        onSendChat={() => {}}
+        onLeave={() => {}}
+        onEndRoomForAll={() => {}}
+        onMinimize={() => {}}
+      />
+    );
   }
 
   if (view === 'chat-list') {
@@ -1045,6 +1190,13 @@ export function PreviewHarness() {
         onClose={() => setInviteOpen(false)}
         previewInvites={SAMPLE_INVITE_RECORDS}
         previewCreatedCode="gzv_7k9mP2xQ"
+      />
+      <MeetModal
+        open={meetModalOpen}
+        accessToken={null}
+        onClose={() => setMeetModalOpen(false)}
+        previewRooms={SAMPLE_MEET_ROOMS}
+        previewCreatedCode="meet_9x4kP2m"
       />
       {renderCallOverlay(view, mockScreenStream)}
     </AppShell>

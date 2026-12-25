@@ -49,6 +49,15 @@
 		reverse_proxy whisper:8009
 	}
 
+	# Gaziva Telemost (звонки по ссылке и WebSocket-сигнализация)
+	handle /api/meet {
+		reverse_proxy whisper:8009
+	}
+
+	handle /api/meet/* {
+		reverse_proxy whisper:8009
+	}
+
 	# SPA-клиент Gaziva
 	handle {
 		root * /srv/client
@@ -60,7 +69,7 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss://{$DOMAIN}; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 	}
 
 	# Запрещаем кэшировать service worker и точку входа SPA
