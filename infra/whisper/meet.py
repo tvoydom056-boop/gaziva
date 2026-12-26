@@ -104,6 +104,7 @@ def _sanitize_stream_id(raw_value: Any) -> Optional[str]:
 def sanitize_media_state(raw_media: Any) -> dict[str, Any]:
     data = raw_media if isinstance(raw_media, dict) else {}
     return {
+        "recording": data.get("recording") is True,
         "micMuted": bool(data.get("micMuted", False)),
         "cameraOn": bool(data.get("cameraOn", False)),
         "screenOn": bool(data.get("screenOn", False)),
@@ -114,6 +115,7 @@ def sanitize_media_state(raw_media: Any) -> dict[str, Any]:
 
 def default_media_state() -> dict[str, Any]:
     return {
+        "recording": False,
         "micMuted": False,
         "cameraOn": False,
         "screenOn": False,

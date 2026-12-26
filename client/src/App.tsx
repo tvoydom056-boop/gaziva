@@ -1059,6 +1059,7 @@ export function App() {
             {showMeetMiniBar && meetMiniState && activeMeetRoom && (
               <Suspense fallback={null}>
                 <LazyMeetMiniBar
+                  recording={meetMiniState.recording}
                   roomTitle={meetMiniState.roomTitle || activeMeetRoom.title}
                   participantCount={meetMiniState.participantCount}
                   connectedAt={meetMiniState.connectedAt}

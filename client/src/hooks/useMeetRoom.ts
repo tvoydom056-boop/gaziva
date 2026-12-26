@@ -31,6 +31,7 @@ import { getNotificationPrefs } from '../lib/notificationPrefs';
 import { isScreenShareSupported, tuneScreenTrack } from '../lib/screenShare';
 import { playSoundOnce } from '../lib/soundEngine';
 import { useCallPrefs } from './useCallPrefs';
+import { useMeetRecording, type MeetRecording } from './useMeetRecording';
 
 export type MeetRoomPhase = 'idle' | 'joining' | 'connected' | 'reconnecting' | 'ended';
 
@@ -39,6 +40,7 @@ export interface MeetPeerView {
   name: string;
   isHost: boolean;
   connectionState: 'connecting' | 'connected' | 'reconnecting';
+  recording: boolean;
   micMuted: boolean;
   cameraOn: boolean;
   screenOn: boolean;
@@ -61,6 +63,7 @@ export interface MeetJoinOptions {
 }
 
 export interface UseMeetRoomResult {
+  recording: MeetRecording;
   phase: MeetRoomPhase;
   roomTitle: string;
   hostName: string;
@@ -248,6 +251,7 @@ function toPeerView(runtime: PeerRuntime): MeetPeerView {
     name: runtime.name,
     isHost: runtime.isHost,
     connectionState: runtime.connectionState,
+    recording: runtime.media.recording,
     micMuted: runtime.media.micMuted,
     cameraOn: runtime.media.cameraOn,
     screenOn: runtime.media.screenOn,
@@ -432,6 +436,13 @@ export function useMeetRoom(options: UseMeetRoomOptions): UseMeetRoomResult {
       ...localMediaStateRef.current,
     });
   }, [sendWsJson]);
+
+  const announceRecording = useCallback((active: boolean) => {
+    if (localMediaStateRef.current.recording === active) return;
+    localMediaStateRef.current = { ...localMediaStateRef.current, recording: active };
+    sendMediaState();
+  }, [sendMediaState]);
+  const recording = useMeetRecording(phase, localAudioStream, micMuted, peers, announceRecording);
 
   const sendSignal = useCallback(
     (to: string, payload: { description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit | null }) => {
@@ -1396,6 +1407,7 @@ export function useMeetRoom(options: UseMeetRoomOptions): UseMeetRoomResult {
       localAudioStreamRef.current = audioStream;
       localCameraStreamRef.current = camStream;
       localMediaStateRef.current = {
+        recording: false,
         micMuted: initialMuted,
         cameraOn: Boolean(camStream),
         screenOn: false,
@@ -1768,6 +1780,7 @@ export function useMeetRoom(options: UseMeetRoomOptions): UseMeetRoomResult {
   }, [cleanupAllPeersAndMedia]);
 
   return {
+    recording,
     phase,
     roomTitle,
     hostName,

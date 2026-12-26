@@ -273,12 +273,34 @@ async function stopChildProcess(child: ChildProcess | null): Promise<void> {
 
 const HAS_BUNDLED_CHROMIUM = fs.existsSync(chromium.executablePath());
 
+// Give the two microphones distinct tones so we can identify each in the decoded MP3.
+function installTestMic(context: BrowserContext, frequency: number) {
+  return context.addInitScript((hz) => {
+    const devices = navigator.mediaDevices;
+    const getMedia = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async (constraints) => {
+      if (!constraints?.audio || constraints.video) return getMedia(constraints);
+      const audio = new AudioContext();
+      const tone = audio.createOscillator();
+      const gain = audio.createGain();
+      const output = audio.createMediaStreamDestination();
+      tone.frequency.value = hz;
+      gain.gain.value = 0.15;
+      tone.connect(gain).connect(output);
+      tone.start();
+      output.stream.addEventListener('inactive', () => void audio.close());
+      return output.stream;
+    };
+  }, frequency);
+}
+
 test.use({
   ...(HAS_BUNDLED_CHROMIUM ? {} : { channel: 'chrome' }),
   launchOptions: {
     args: [
       '--use-fake-ui-for-media-stream',
       '--use-fake-device-for-media-stream',
+      '--mute-audio',
     ],
   },
 });
@@ -311,6 +333,9 @@ test.describe('Gaziva Telemost live two-browser WebRTC E2E', () => {
     guestContext = await browser.newContext({
       permissions: ['microphone', 'camera', 'clipboard-read', 'clipboard-write'],
     });
+
+    await installTestMic(hostContext, 440);
+    await installTestMic(guestContext, 880);
 
     // Seed host Matrix session snapshot (zero live Matrix server needed)
     await hostContext.addInitScript(
@@ -408,11 +433,14 @@ test.describe('Gaziva Telemost live two-browser WebRTC E2E', () => {
   });
 
   test('3-4. Guest joins from isolated context and both reach live connected WebRTC state', async () => {
+    await pageHost.getByTestId('meet-record-button').click();
+    await expect(pageHost.getByTestId('meet-recording-indicator')).toBeVisible();
     await pageGuest.goto(`${origin}/?meet=${encodeURIComponent(roomCode)}`);
 
     await expect(pageGuest.getByTestId('meet-lobby')).toBeVisible({ timeout: 15_000 });
     await expect(pageGuest.getByText('Созвон с другом')).toBeVisible();
     await expect(pageGuest.getByTestId('meet-lobby-participants')).toContainText('Илья');
+    await expect(pageGuest.getByTestId('meet-lobby-participants')).toContainText('Идёт запись');
 
     await pageGuest.getByTestId('meet-name-input').fill('Максим');
     await pageGuest.getByTestId('meet-join-button').click();
@@ -442,6 +470,51 @@ test.describe('Gaziva Telemost live two-browser WebRTC E2E', () => {
     await expect(pageGuest.getByText('Вкладка уже открыта')).toHaveCount(0);
     expect(hostMatrixRequests).toEqual([]);
     expect(guestMatrixRequests).toEqual([]);
+  });
+
+  test('Recording mixes a late guest and the host, respects mute and downloads MP3', async () => {
+    const indicator = pageGuest.getByTestId('meet-recording-indicator');
+    await expect(indicator).toContainText('Илья');
+    await pageGuest.setViewportSize({ width: 375, height: 720 });
+    await expect(indicator).toBeInViewport();
+    await expect(pageGuest.getByTestId('meet-record-button')).toBeInViewport();
+    await pageGuest.setViewportSize({ width: 1280, height: 720 });
+    await expect(pageHost.locator('audio').first()).toHaveJSProperty('paused', false);
+    await pageHost.waitForTimeout(1400);
+    await pageGuest.getByTestId('meet-mic-button').click();
+    await pageHost.waitForTimeout(1200);
+    const downloaded = pageHost.waitForEvent('download');
+    await pageHost.getByTestId('meet-record-button').click();
+    const mp3 = await downloaded;
+    await expect(indicator).toHaveCount(0);
+    await expect(pageHost.getByRole('link', { name: 'Скачать MP3 ещё раз' })).toBeVisible();
+    expect(mp3.suggestedFilename()).toMatch(/\.mp3$/);
+    const bytes = fs.readFileSync(await mp3.path());
+    // MPEG-1, Layer III, no CRC.
+    expect(bytes.readUInt16BE(0)).toBe(0xfffb);
+    const levels = await pageHost.evaluate(async (base64) => {
+      const raw = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const audio = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(raw.buffer);
+      const samples = audio.getChannelData(0);
+      // Measure a 100 ms slice at each frequency, relative to the stop time.
+      function level(hz: number, back: number) {
+        const start = samples.length - Math.round(back * audio.sampleRate);
+        const count = audio.sampleRate / 10;
+        let x = 0, y = 0;
+        for (let i = 0; i < count; i++) {
+          const angle = 2 * Math.PI * hz * i / audio.sampleRate;
+          x += samples[start + i]! * Math.cos(angle);
+          y += samples[start + i]! * Math.sin(angle);
+        }
+        return Math.hypot(x, y) / count;
+      }
+      return { host: level(440, 2), guest: level(880, 2), solo: level(440, 0.6), muted: level(880, 0.6) };
+    }, bytes.toString('base64'));
+    expect(levels.host).toBeGreaterThan(0.01);
+    expect(levels.guest).toBeGreaterThan(0.01);
+    expect(levels.solo).toBeGreaterThan(0.01);
+    expect(levels.muted).toBeLessThan(0.002);
+    await pageGuest.getByTestId('meet-mic-button').click();
   });
 
   test('5. Mute state syncs from Guest to Host and back', async () => {
@@ -537,12 +610,29 @@ test.describe('Gaziva Telemost live two-browser WebRTC E2E', () => {
     expect(guestMatrixRequests).toEqual([]);
   });
 
+  test('Guest leaving saves their recording without ending the room', async () => {
+    await pageGuest.getByTestId('meet-record-button').click();
+    await expect(pageHost.getByTestId('meet-recording-indicator')).toContainText('Максим');
+    const downloaded = pageGuest.waitForEvent('download');
+    await pageGuest.getByTestId('meet-hangup-button').click();
+    expect((await downloaded).suggestedFilename()).toMatch(/\.mp3$/);
+    await expect(pageHost.getByTestId('meet-recording-indicator')).toHaveCount(0);
+    await expect(pageHost.getByTestId('meet-room-screen')).toHaveAttribute('data-phase', 'connected');
+    await pageGuest.reload();
+    await pageGuest.getByTestId('meet-join-button').click();
+    await expect(pageGuest.getByTestId('meet-room-screen')).toHaveAttribute('data-phase', 'connected');
+  });
+
   test('9. Host ends meeting for all in UI; Guest transitions to ended and revisit returns 410 state', async () => {
     await expect(pageGuest.getByTestId('meet-end-all-button')).toHaveCount(0);
+    await pageGuest.getByTestId('meet-record-button').click();
+    await expect(pageHost.getByTestId('meet-recording-indicator')).toContainText('Максим');
+    const downloaded = pageGuest.waitForEvent('download');
 
     const endAllBtn = pageHost.getByTestId('meet-end-all-button');
     await expect(endAllBtn).toBeVisible({ timeout: 10_000 });
     await endAllBtn.click();
+    expect((await downloaded).suggestedFilename()).toMatch(/\.mp3$/);
 
     await expect(pageHost.getByTestId('meet-room-screen')).toHaveAttribute(
       'data-phase',

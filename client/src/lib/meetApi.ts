@@ -1,6 +1,7 @@
 import { config } from '../config';
 
 export interface MeetMediaState {
+  recording: boolean;
   micMuted: boolean;
   cameraOn: boolean;
   screenOn: boolean;
@@ -71,6 +72,7 @@ export class MeetApiError extends Error {
 }
 
 export const DEFAULT_MEET_MEDIA_STATE: Readonly<MeetMediaState> = Object.freeze({
+  recording: false,
   micMuted: false,
   cameraOn: false,
   screenOn: false,
@@ -124,6 +126,7 @@ function asIceServers(value: unknown): RTCIceServer[] {
 export function normalizeMeetMediaState(raw: unknown): MeetMediaState {
   const obj = asObject(raw);
   return {
+    recording: asBoolean(obj.recording),
     micMuted: asBoolean(obj.micMuted ?? obj.mic_muted, false),
     cameraOn: asBoolean(obj.cameraOn ?? obj.camera_on, false),
     screenOn: asBoolean(obj.screenOn ?? obj.screen_on, false),

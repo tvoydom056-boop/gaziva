@@ -476,6 +476,7 @@ class _MeetAsyncTests(unittest.IsolatedAsyncioTestCase):
             ws_bob.push_json(
                 {
                     "type": "media-state",
+                    "recording": True,
                     "micMuted": 1,
                     "cameraOn": True,
                     "screenOn": False,
@@ -485,6 +486,7 @@ class _MeetAsyncTests(unittest.IsolatedAsyncioTestCase):
             )
             media_ev = await ws_alice.wait_for_type("peer-media")
             self.assertEqual(media_ev["peerId"], s_bob.participant_id)
+            self.assertIs(media_ev["media"]["recording"], True)
             self.assertIs(media_ev["media"]["micMuted"], True)
             self.assertIs(media_ev["media"]["cameraOn"], True)
             self.assertIs(media_ev["media"]["screenOn"], False)
@@ -511,6 +513,8 @@ class _MeetAsyncTests(unittest.IsolatedAsyncioTestCase):
                 meet.meet_hub.serve_socket(code, s_carol.session_token, ws_carol_2, self.db_path)
             )
             welcome_c2 = await ws_carol_2.wait_for_type("welcome")
+            bob = next(p for p in welcome_c2["peers"] if p["id"] == s_bob.participant_id)
+            self.assertIs(bob["media"]["recording"], True)
             self.assertEqual(len(welcome_c2["chat_history"]), meet.MAX_MEET_CHAT_HISTORY)
             self.assertTrue(welcome_c2["chat_history"][0]["text"].startswith("SECRET_MSG_10"))
             self.assertTrue(ws_carol.closed)

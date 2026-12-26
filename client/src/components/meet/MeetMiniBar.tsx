@@ -3,6 +3,7 @@ import { MicIcon, MicOffIcon, PhoneIcon } from '../call/CallIcons';
 import { UsersIcon } from './MeetIcons';
 
 export interface MeetMiniBarProps {
+  recording?: boolean;
   roomTitle: string;
   participantCount: number;
   connectedAt: number | null;
@@ -19,6 +20,7 @@ export interface MeetMiniBarProps {
  * экран встречи и пользуется чатами.
  */
 export function MeetMiniBar({
+  recording = false,
   roomTitle,
   participantCount,
   connectedAt,
@@ -68,12 +70,16 @@ export function MeetMiniBar({
           type="button"
           onClick={onExpand}
           data-testid="meet-minibar-expand"
-          aria-label={`Вернуться во встречу ${roomTitle}`}
+          aria-label={`Вернуться во встречу ${roomTitle}${recording ? ', идёт запись' : ''}`}
           className="flex-1 min-w-0 min-h-11 px-2 rounded-xl flex items-center gap-2.5 text-left hover:bg-white/5 active:bg-white/10 transition-colors cursor-pointer"
         >
-          <span className="shrink-0 relative flex items-center justify-center w-6 h-6 rounded-full bg-black/25">
-            <span className={`w-2.5 h-2.5 rounded-full ${dotClass}`} aria-hidden="true" />
-          </span>
+          {recording ? (
+            <span className="shrink-0 text-danger-text text-[12px] font-medium">● Запись</span>
+          ) : (
+            <span className="shrink-0 relative flex items-center justify-center w-6 h-6 rounded-full bg-black/25">
+              <span className={`w-2.5 h-2.5 rounded-full ${dotClass}`} aria-hidden="true" />
+            </span>
+          )}
 
           <span className="min-w-0 flex items-center gap-2 truncate">
             <span className="text-[14px] leading-[18px] font-semibold text-text-primary truncate">

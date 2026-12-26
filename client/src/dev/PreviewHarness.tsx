@@ -646,6 +646,7 @@ const SAMPLE_MEET_PREVIEW: MeetRoomPreview = {
       isHost: true,
       joinedAt: Math.floor((NOW - 8 * 60 * 1000) / 1000),
       media: {
+        recording: false,
         micMuted: false,
         cameraOn: false,
         screenOn: false,
@@ -662,6 +663,7 @@ const SAMPLE_MEET_PEERS: MeetPeerView[] = [
     name: 'Максим',
     isHost: false,
     connectionState: 'connected',
+    recording: false,
     micMuted: false,
     cameraOn: false,
     screenOn: false,

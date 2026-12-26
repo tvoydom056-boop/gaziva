@@ -90,6 +90,7 @@ export interface MeetPagePreviewRoom {
 }
 
 export interface MeetEmbeddedState {
+  recording: boolean;
   roomTitle: string;
   participantCount: number;
   connectedAt: number | null;
@@ -197,6 +198,7 @@ function LiveMeetPage({
   const onStateChange = embeddedHost?.onStateChange;
   const resolvedTitle = room.roomTitle || preview?.title || 'Видеовстреча';
   const participantCount = 1 + room.peers.length;
+  const recording = room.recording.active || room.peers.some((peer) => peer.recording);
   const toggleMicRef = useRef(room.toggleMic);
   const leaveRef = useRef(room.leave);
   toggleMicRef.current = room.toggleMic;
@@ -205,6 +207,7 @@ function LiveMeetPage({
   useEffect(() => {
     if (!onStateChange) return;
     onStateChange({
+      recording,
       roomTitle: resolvedTitle,
       participantCount,
       connectedAt: room.connectedAt,
@@ -215,6 +218,7 @@ function LiveMeetPage({
     });
   }, [
     onStateChange,
+    recording,
     resolvedTitle,
     participantCount,
     room.connectedAt,
@@ -229,6 +233,7 @@ function LiveMeetPage({
         <MeetRoomScreen
           code={code}
           phase={room.phase}
+          recording={room.recording}
           roomTitle={resolvedTitle}
           hostName={room.hostName || preview?.hostName || ''}
           selfId={room.selfId ?? ''}

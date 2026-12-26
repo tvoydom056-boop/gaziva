@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useCallDuration } from '../../hooks/useCallDuration';
+import type { MeetRecording } from '../../hooks/useMeetRecording';
 import type { MeetPeerView } from '../../hooks/useMeetRoom';
 import type { MeetChatMessage } from '../../lib/meetApi';
 import { buildMeetLink } from '../../lib/meetLinks';
@@ -29,6 +30,7 @@ import {
 } from './MeetIcons';
 
 export interface MeetRoomScreenProps {
+  recording?: MeetRecording;
   code: string;
   phase: string;
   roomTitle: string;
@@ -322,6 +324,7 @@ const NEUTRAL_BTN =
   'bg-surface-elevated border-border-strong text-text-primary hover:bg-border-default';
 
 export function MeetRoomScreen({
+  recording,
   code,
   phase,
   roomTitle,
@@ -364,6 +367,26 @@ export function MeetRoomScreen({
   const [copied, setCopied] = useState(false);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const duration = useCallDuration(connectedAt, previewNow);
+  const recordingTime = useCallDuration(recording?.startedAt ?? null, previewNow);
+  const recorders = peers.filter((peer) => peer.recording).map((peer) => peer.name);
+  if (recording?.active) recorders.unshift('Вы');
+  const saving = recording?.status === 'saving';
+  const starting = recording?.status === 'starting';
+  const recordingNotice = saving || recording?.error || recording?.download ? (
+    <div className="flex flex-wrap justify-center gap-2 text-[13px]">
+      {saving && <span role="status" className="text-text-secondary">Сохраняем MP3…</span>}
+      {recording?.error && <span role="alert" className="text-warning-text">{recording.error}</span>}
+      {recording?.download && (
+        <a
+          href={recording.download.url}
+          download={recording.download.name}
+          className="text-accent-text font-medium hover:underline"
+        >
+          Скачать MP3 ещё раз
+        </a>
+      )}
+    </div>
+  ) : null;
 
   const ended = phase === 'ended';
   const canShareScreen = screenShareSupported ?? isScreenShareSupported();
@@ -410,6 +433,7 @@ export function MeetRoomScreen({
             )}
           </div>
 
+          {recordingNotice}
           <div className="flex flex-col sm:flex-row gap-2 justify-center">
             {onReconnect && (
               <button
@@ -422,6 +446,7 @@ export function MeetRoomScreen({
             )}
             <button
               type="button"
+              disabled={saving || recording?.active}
               onClick={() => {
                 if (onExit) {
                   onExit();
@@ -518,6 +543,18 @@ export function MeetRoomScreen({
               </div>
             </div>
 
+            {recorders.length > 0 && (
+              <span
+                role="status"
+                data-testid="meet-recording-indicator"
+                title={recorders.join(', ')}
+                className="ml-auto shrink-0 inline-flex items-center gap-1.5 rounded-full bg-danger-bg border border-danger-border px-2.5 py-1 text-[12px] font-medium text-danger-text"
+              >
+                <span aria-hidden="true" className="h-2 w-2 rounded-full bg-danger-solid animate-rec-pulse" />
+                Идёт запись
+                <span className="sr-only">: {recorders.join(', ')}</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={() => void handleCopyLink()}
@@ -541,6 +578,9 @@ export function MeetRoomScreen({
         </header>
 
         {/* Status banners */}
+        {recordingNotice && (
+          <div className="shrink-0 px-3 pt-2 text-center">{recordingNotice}</div>
+        )}
         {phase === 'reconnecting' && (
           <div
             role="status"
@@ -799,6 +839,25 @@ export function MeetRoomScreen({
               }
             >
               <ChatBubbleIcon className="w-5 h-5 sm:w-6 sm:h-6" />
+            </ControlButton>
+
+            <ControlButton
+              testId="meet-record-button"
+              label={recordingTime ?? (saving ? 'Сохраняем…' : starting ? 'Запуск…' : 'Запись MP3')}
+              ariaLabel={recording?.active ? 'Остановить запись и скачать MP3' : 'Записать разговор в MP3'}
+              ariaPressed={recording?.active ?? false}
+              disabled={!recording || starting || saving || (!recording.active && phase !== 'connected')}
+              onClick={() => recording?.toggle()}
+              className={recording?.active
+                ? 'bg-danger-bg border-danger-text text-danger-text hover:bg-danger-solid/25'
+                : NEUTRAL_BTN}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="w-5 h-5 sm:w-6 sm:h-6" fill="currentColor">
+                <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+                {recording?.active
+                  ? <rect x="8" y="8" width="8" height="8" rx="1" />
+                  : <circle cx="12" cy="12" r="5" className="text-danger-text" />}
+              </svg>
             </ControlButton>
 
             <ControlButton

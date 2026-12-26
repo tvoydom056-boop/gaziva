@@ -458,6 +458,9 @@ export function MeetLobby({
                 <p className="font-medium text-text-primary tabular-nums">
                   {preview.participants.length} / {preview.maxParticipants} в комнате
                 </p>
+                  {preview.participants.some((p) => p.media.recording) && (
+                    <p className="text-danger-text font-medium">● Идёт запись разговора</p>
+                  )}
                 <p className="text-text-secondary truncate">
                   {participantNames.length > 0
                     ? participantNames.join(', ')
